@@ -18,6 +18,7 @@ module Awsm::Runtime
   # stack.push(Awsm::Value.i32(20))
   # stack.pop_i32 + stack.pop_i32 # => 30
   # ```
+  # :nodoc:
   class OperandStack
     @buffer : Pointer(Value)
     @capacity : Int32
@@ -212,6 +213,7 @@ module Awsm::Runtime
   # )
   # frame.loop? # => false
   # ```
+  # :nodoc:
   struct ControlFrame
     # Discriminant identifying the structured WebAssembly control construct.
     #
@@ -278,6 +280,7 @@ module Awsm::Runtime
   # ))
   # cstack.label(0_u32).function? # => true
   # ```
+  # :nodoc:
   class ControlStack
     @stack : Array(ControlFrame)
     @max_size : Int32

@@ -111,6 +111,7 @@ module Awsm::Runtime
       # Lazily compiles and caches the flat bytecode (`CompiledFunction`) for this function.
       #
       # Returns the compiled bytecode, or `nil` if the function cannot be compiled.
+      # :nodoc:
       def compiled_bytecode : CompiledFunction?
         unless @bytecode_attempted
           @bytecode_attempted = true
@@ -121,6 +122,7 @@ module Awsm::Runtime
 
       # Clears all cached baseline, optimized, and gas-metered JIT artifacts so the
       # function will be recompiled on its next invocation.
+      # :nodoc:
       def reset_jit_cache : Nil
         @jit_baseline = nil
         @jit_baseline_attempted = false
@@ -143,6 +145,7 @@ module Awsm::Runtime
       # - `memory64`: When `true`, lowers memory operations for 64-bit linear memory
       #
       # Returns the `JIT::CompiledJitFunction`, or `nil` if JIT compilation fails.
+      # :nodoc:
       def jit_function(config : JIT::JitConfig = JIT::JitConfig.default, gas_metering : Bool = false, memory64 : Bool = false) : JIT::CompiledJitFunction?
         want_optimized = config.initial_tier.optimized? || @jit_call_count >= config.reopt_threshold
         if gas_metering
