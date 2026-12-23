@@ -366,6 +366,32 @@ module Awsm::Runtime
       executor.call(func_idx, args)
     end
 
+    # Zero-allocation typed fast path for calling `(i32, i32) -> i32` exported functions (0 B/op on JIT!)
+    def call_i32(name : String, arg0 : Int32, arg1 : Int32) : Int32
+      export = @exports[name]?
+      raise KeyError.new("Export not found: #{name}") unless export
+      raise "Export is not a function: #{name}" unless export.kind.function?
+
+      func_idx = @function_addrs[export.index]
+      if JIT::Engine.supported? && @limits.max_instructions.nil?
+        func = @store.function(func_idx)
+        if func.is_a?(Store::WasmFunction) && func.jit_call_count >= 1_u32 &&
+           func.type.params.types.size == 2 && func.type.results.types.size == 1
+          if jit_fn = func.jit_function
+            mem0 = @memory_addrs.empty? ? nil : @store.memory(@memory_addrs[0])
+            unless mem0 && mem0.memory64?
+              mem_base = mem0 ? mem0.unsafe_data_ptr : Pointer(UInt8).null
+              mem_size = mem0 ? mem0.byte_size : 0_u64
+              max_depth = @limits.max_call_depth.try(&.to_i32) || 1024
+              return JIT::Engine.run_i32(jit_fn, arg0, arg1, mem_base, mem_size, max_depth)
+            end
+          end
+        end
+      end
+
+      call(name, [Value.i32(arg0), Value.i32(arg1)])[0].as_i32
+    end
+
     # Calls a function by its module function index.
     #
     # This is used internally for calling the start function.
