@@ -147,6 +147,7 @@ module Awsm::Runtime
   # target = Awsm::Runtime::TailCallTarget.new(2_u32, [Awsm::Value.i32(1)])
   # target.func_addr # => 2_u32
   # ```
+  # :nodoc:
   struct TailCallTarget
     # Store address of the target function to invoke next.
     getter func_addr : UInt32

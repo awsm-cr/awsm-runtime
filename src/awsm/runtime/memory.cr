@@ -97,6 +97,7 @@ module Awsm::Runtime
     #
     # Used by the JIT engine for bounds-checked native memory accesses.
     # Invalidated if the memory is subsequently grown.
+    # :nodoc:
     def unsafe_data_ptr : Pointer(UInt8)
       @data.to_unsafe
     end

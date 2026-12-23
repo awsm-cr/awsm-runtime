@@ -192,6 +192,7 @@ module Awsm::Runtime
 
     # Returns the raw backing buffer pointer for low-level internal access.
     @[AlwaysInline]
+    # :nodoc:
     def unsafe_buffer : Pointer(Value)
       @buffer
     end

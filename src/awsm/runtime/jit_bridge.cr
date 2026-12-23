@@ -52,7 +52,8 @@ module Awsm::Runtime
     # raw = state.box_value(Awsm::Value.i32(42))
     # state.unbox_value(raw, Awsm::Types::ValueType::I32).as_i32 # => 42
     # ```
-    class RuntimeHelperState
+    # :nodoc:
+    private class RuntimeHelperState
       # Runtime store owning memories, tables, functions, globals, tags, and GC objects.
       getter store : Store
 
@@ -159,6 +160,7 @@ module Awsm::Runtime
     end
 
     # C-ABI trampoline called directly from AArch64/x86_64 JIT machine code.
+    # :nodoc:
     JIT_HELPER_TRAMPOLINE = ->(ctx : Pointer(JitContext), op_idx : UInt32) : Nil {
       state_ptr = ctx.value.helper_data
       if state_ptr.null?
