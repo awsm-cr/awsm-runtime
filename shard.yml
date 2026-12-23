@@ -21,5 +21,7 @@ development_dependencies:
     github: awsm-cr/awsm-wat
   awsm-wast:
     github: awsm-cr/awsm-wast
+  awsm-validator:
+    github: awsm-cr/awsm-validator
 
 license: MIT
