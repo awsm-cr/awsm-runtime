@@ -1,9 +1,30 @@
+# Core WebAssembly runtime types including linear memory management.
+#
+# ```
+# limits = Awsm::Types::Limits.new(min: 1_u32, max: 4_u32)
+# mem = Awsm::Runtime::Memory.new(limits)
+# mem.write_i32(0_u32, 42)
+# mem.read_i32(0_u32) # => 42
+# ```
 module Awsm::Runtime
-  # Linear memory implementation for WebAssembly
-  # Organized in 64KB pages, byte-addressable
+  # Byte-addressable WebAssembly linear memory organized in 64 KiB pages.
+  #
+  # Supports both standard 32-bit memories (up to 65,536 pages / 4 GiB) and
+  # Wasm 3.0 `memory64` instances, bounds-checked little-endian typed loads/stores,
+  # SIMD `v128` accesses, and optional mutex synchronization under `-Dmt`.
+  #
+  # ```
+  # limits = Awsm::Types::Limits.new(min: 1_u32, max: 10_u32)
+  # memory = Awsm::Runtime::Memory.new(limits)
+  # memory.write_i32(0_u32, 1234)
+  # memory.read_i32(0_u32) # => 1234
+  # memory.grow(1_u32)     # => 1 (previous page count)
+  # ```
   class Memory
+    # Size of a single WebAssembly memory page in bytes (64 KiB).
     PAGE_SIZE = 65536_u32 # 64 KiB
 
+    # Declared size limits (min/max pages and memory64 flag) for this memory.
     getter limits : Types::Limits
     @data : Bytes
 
@@ -19,6 +40,13 @@ module Awsm::Runtime
       end
     {% end %}
 
+    # Allocates a new linear memory with the given page `limits`.
+    #
+    # Parameters:
+    # - `limits`: Minimum and optional maximum page counts (and `memory64?` flag)
+    #
+    # Raises `Error::ValidationError` if `max < min` or if `min`/`max` exceed the
+    # architectural page limit (`65536` for 32-bit memory, `2^48` for memory64).
     def initialize(@limits : Types::Limits)
       max_allowed = @limits.memory64? ? (1_u64 << 48) : 65536_u64
       # Validate limits
@@ -39,44 +67,57 @@ module Awsm::Runtime
       @data = initial_bytes > 0 ? Bytes.new(initial_bytes) : Bytes.empty
     end
 
+    # Returns `true` if this memory uses 64-bit addressing (`memory64`).
     def memory64? : Bool
       @limits.memory64?
     end
 
-    # Get current size in pages
+    # Returns the current memory size in 64 KiB pages as a `UInt32`.
     def size : UInt32
       with_lock do
         (@data.size.to_u64 // PAGE_SIZE).to_u32
       end
     end
 
-    # Get current size in pages as UInt64 (for memory64)
+    # Returns the current memory size in 64 KiB pages as a `UInt64` (for `memory64`).
     def size64 : UInt64
       with_lock do
         @data.size.to_u64 // PAGE_SIZE
       end
     end
 
-    # Get current size in bytes
+    # Returns the current memory size in bytes.
     def byte_size : UInt64
       with_lock do
         @data.size.to_u64
       end
     end
 
-    # Raw pointer to linear memory backing buffer (for sandboxed bounds-checked JIT access)
+    # Returns a raw pointer to the backing linear memory buffer.
+    #
+    # Used by the JIT engine for bounds-checked native memory accesses.
+    # Invalidated if the memory is subsequently grown.
     def unsafe_data_ptr : Pointer(UInt8)
       @data.to_unsafe
     end
 
-    # Grow memory by delta pages
-    # Returns previous size in pages, or -1 on failure
+    # Grows the memory by `delta` 64 KiB pages.
+    #
+    # Parameters:
+    # - `delta`: Number of pages to append (zero-initialized)
+    #
+    # Returns the previous size in pages, or `-1` if growth fails (e.g., exceeds `limits.max`
+    # or host allocation limits).
     def grow(delta : UInt32) : Int32
       grow64(delta.to_u64).to_i32
     end
 
-    # Grow memory by delta pages (64-bit)
-    # Returns previous size in pages, or -1_i64 on failure
+    # Grows the memory by `delta` 64 KiB pages using 64-bit page counts (`memory64`).
+    #
+    # Parameters:
+    # - `delta`: Number of pages to append (zero-initialized)
+    #
+    # Returns the previous size in pages as an `Int64`, or `-1_i64` on failure.
     def grow64(delta : UInt64) : Int64
       with_lock do
         current_pages = @data.size.to_u64 // PAGE_SIZE
@@ -114,7 +155,13 @@ module Awsm::Runtime
       end
     end
 
-    # Read a single byte
+    # Reads a single byte at byte offset `addr`.
+    #
+    # Parameters:
+    # - `addr`: Byte offset into linear memory
+    #
+    # Returns the `UInt8` value at `addr`.
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def read_byte(addr : UInt32) : UInt8
       with_lock do
         mem_size_u32 = @data.size.to_u32
@@ -123,7 +170,13 @@ module Awsm::Runtime
       end
     end
 
-    # Write a single byte
+    # Writes a single byte `value` at byte offset `addr`.
+    #
+    # Parameters:
+    # - `addr`: Byte offset into linear memory
+    # - `value`: Byte value to write
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def write_byte(addr : UInt32, value : UInt8) : Nil
       with_lock do
         mem_size_u32 = @data.size.to_u32
@@ -132,7 +185,13 @@ module Awsm::Runtime
       end
     end
 
-    # Read a 128-bit SIMD vector (little-endian)
+    # Reads a 128-bit SIMD vector (`V128`) in little-endian byte order at `addr`.
+    #
+    # Parameters:
+    # - `addr`: Starting byte offset
+    #
+    # Returns the decoded `V128` vector.
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 16 > byte_size`.
     def read_v128(addr : UInt32) : V128
       with_lock do
         mem_size = @data.size.to_u64
@@ -145,7 +204,13 @@ module Awsm::Runtime
       end
     end
 
-    # Write a 128-bit SIMD vector (little-endian)
+    # Writes a 128-bit SIMD vector (`V128`) in little-endian byte order at `addr`.
+    #
+    # Parameters:
+    # - `addr`: Starting byte offset
+    # - `value`: The `V128` vector to write
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 16 > byte_size`.
     def write_v128(addr : UInt32, value : V128) : Nil
       with_lock do
         mem_size = @data.size.to_u64
@@ -157,7 +222,15 @@ module Awsm::Runtime
       end
     end
 
-    # Read bytes into a buffer
+    # Copies `buffer.size` bytes from linear memory starting at `addr` into `buffer`.
+    #
+    # Zero-length reads are always in-bounds.
+    #
+    # Parameters:
+    # - `addr`: Starting byte offset in linear memory
+    # - `buffer`: Destination byte slice to fill
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + buffer.size` overflows or exceeds `byte_size`.
     def read(addr : UInt32, buffer : Bytes) : Nil
       with_lock do
         # Bounds semantics:
@@ -177,7 +250,15 @@ module Awsm::Runtime
       end
     end
 
-    # Write bytes from a buffer
+    # Copies `buffer.size` bytes from `buffer` into linear memory starting at `addr`.
+    #
+    # Zero-length writes are always in-bounds.
+    #
+    # Parameters:
+    # - `addr`: Starting byte offset in linear memory
+    # - `buffer`: Source byte slice to write
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + buffer.size` overflows or exceeds `byte_size`.
     def write(addr : UInt32, buffer : Bytes) : Nil
       with_lock do
         # Bounds semantics:
@@ -197,7 +278,13 @@ module Awsm::Runtime
       end
     end
 
-    # Read an i32 (little-endian)
+    # Reads a little-endian 32-bit signed integer (`i32`) at `addr`.
+    #
+    # Parameters:
+    # - `addr`: Starting byte offset
+    #
+    # Returns the decoded `Int32`.
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 4 > byte_size`.
     @[AlwaysInline]
     def read_i32(addr : UInt32) : Int32
       with_lock do
@@ -208,7 +295,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i32 from 8-bit signed
+    # Reads an 8-bit signed integer at `addr` and sign-extends it to `Int32` (`i32.load8_s`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def read_i32_8s(addr : UInt32) : Int32
       with_lock do
         mem_size_u32 = @data.size.to_u32
@@ -217,7 +306,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i32 from 8-bit unsigned
+    # Reads an 8-bit unsigned integer at `addr` and zero-extends it to `Int32` (`i32.load8_u`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def read_i32_8u(addr : UInt32) : Int32
       with_lock do
         mem_size_u32 = @data.size.to_u32
@@ -226,7 +317,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i32 from 16-bit signed
+    # Reads a little-endian 16-bit signed integer at `addr` and sign-extends it to `Int32` (`i32.load16_s`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 2 > byte_size`.
     def read_i32_16s(addr : UInt32) : Int32
       with_lock do
         size = 2_u32
@@ -236,7 +329,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i32 from 16-bit unsigned
+    # Reads a little-endian 16-bit unsigned integer at `addr` and zero-extends it to `Int32` (`i32.load16_u`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 2 > byte_size`.
     def read_i32_16u(addr : UInt32) : Int32
       with_lock do
         size = 2_u32
@@ -246,7 +341,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write an i32 (little-endian)
+    # Writes a little-endian 32-bit integer (`i32.store`) at `addr`.
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 4 > byte_size`.
     @[AlwaysInline]
     def write_i32(addr : UInt32, value : Int32) : Nil
       with_lock do
@@ -257,7 +354,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write i32 as 8-bit
+    # Writes the low 8 bits of `value` at `addr` (`i32.store8`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def write_i32_8(addr : UInt32, value : Int32) : Nil
       with_lock do
         mem_size_u32 = @data.size.to_u32
@@ -266,7 +365,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write i32 as 16-bit
+    # Writes the low 16 bits of `value` in little-endian order at `addr` (`i32.store16`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 2 > byte_size`.
     def write_i32_16(addr : UInt32, value : Int32) : Nil
       with_lock do
         size_u32 = 2_u32
@@ -281,7 +382,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read an i64 (little-endian)
+    # Reads a little-endian 64-bit signed integer (`i64.load`) at `addr`.
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 8 > byte_size`.
     def read_i64(addr : UInt32) : Int64
       with_lock do
         size = 8_u32
@@ -291,7 +394,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i64 from 8-bit signed
+    # Reads an 8-bit signed integer at `addr` and sign-extends it to `Int64` (`i64.load8_s`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def read_i64_8s(addr : UInt32) : Int64
       with_lock do
         raise Error::MemoryAccessOutOfBounds.new(addr, 1_u32, @data.size.to_u32) if addr >= @data.size
@@ -299,7 +404,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i64 from 8-bit unsigned
+    # Reads an 8-bit unsigned integer at `addr` and zero-extends it to `Int64` (`i64.load8_u`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def read_i64_8u(addr : UInt32) : Int64
       with_lock do
         raise Error::MemoryAccessOutOfBounds.new(addr, 1_u32, @data.size.to_u32) if addr >= @data.size
@@ -307,7 +414,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i64 from 16-bit signed
+    # Reads a little-endian 16-bit signed integer at `addr` and sign-extends it to `Int64` (`i64.load16_s`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 2 > byte_size`.
     def read_i64_16s(addr : UInt32) : Int64
       with_lock do
         size = 2_u32
@@ -317,7 +426,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i64 from 16-bit unsigned
+    # Reads a little-endian 16-bit unsigned integer at `addr` and zero-extends it to `Int64` (`i64.load16_u`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 2 > byte_size`.
     def read_i64_16u(addr : UInt32) : Int64
       with_lock do
         size = 2_u32
@@ -327,7 +438,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i64 from 32-bit signed
+    # Reads a little-endian 32-bit signed integer at `addr` and sign-extends it to `Int64` (`i64.load32_s`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 4 > byte_size`.
     def read_i64_32s(addr : UInt32) : Int64
       with_lock do
         size = 4_u32
@@ -338,7 +451,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read i64 from 32-bit unsigned
+    # Reads a little-endian 32-bit unsigned integer at `addr` and zero-extends it to `Int64` (`i64.load32_u`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 4 > byte_size`.
     def read_i64_32u(addr : UInt32) : Int64
       with_lock do
         size = 4_u32
@@ -352,7 +467,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write an i64 (little-endian)
+    # Writes a little-endian 64-bit integer (`i64.store`) at `addr`.
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 8 > byte_size`.
     def write_i64(addr : UInt32, value : Int64) : Nil
       with_lock do
         size = 8_u32
@@ -363,7 +480,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write i64 as 8-bit
+    # Writes the low 8 bits of `value` at `addr` (`i64.store8`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr >= byte_size`.
     def write_i64_8(addr : UInt32, value : Int64) : Nil
       with_lock do
         mem_size_u32 = @data.size.to_u32
@@ -372,7 +491,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write i64 as 16-bit
+    # Writes the low 16 bits of `value` in little-endian order at `addr` (`i64.store16`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 2 > byte_size`.
     def write_i64_16(addr : UInt32, value : Int64) : Nil
       with_lock do
         size = 2_u32
@@ -383,7 +504,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write i64 as 32-bit
+    # Writes the low 32 bits of `value` in little-endian order at `addr` (`i64.store32`).
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 4 > byte_size`.
     def write_i64_32(addr : UInt32, value : Int64) : Nil
       with_lock do
         size = 4_u32
@@ -394,7 +517,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read an f32 (little-endian)
+    # Reads a little-endian IEEE 754 32-bit float (`f32.load`) at `addr`, preserving NaN bit patterns.
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 4 > byte_size`.
     def read_f32(addr : UInt32) : Float32
       with_lock do
         size = 4_u32
@@ -408,7 +533,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write an f32 (little-endian)
+    # Writes a little-endian IEEE 754 32-bit float (`f32.store`) at `addr`.
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 4 > byte_size`.
     def write_f32(addr : UInt32, value : Float32) : Nil
       with_lock do
         size = 4_u32
@@ -419,7 +546,9 @@ module Awsm::Runtime
       end
     end
 
-    # Read an f64 (little-endian)
+    # Reads a little-endian IEEE 754 64-bit float (`f64.load`) at `addr`, preserving NaN bit patterns.
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 8 > byte_size`.
     def read_f64(addr : UInt32) : Float64
       with_lock do
         size = 8_u32
@@ -433,7 +562,9 @@ module Awsm::Runtime
       end
     end
 
-    # Write an f64 (little-endian)
+    # Writes a little-endian IEEE 754 64-bit float (`f64.store`) at `addr`.
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `addr + 8 > byte_size`.
     def write_f64(addr : UInt32, value : Float64) : Nil
       with_lock do
         size = 8_u32
@@ -444,7 +575,9 @@ module Awsm::Runtime
       end
     end
 
-    # Direct access to memory bytes (unsafe, for host functions)
+    # Returns the underlying linear memory backing slice directly (unsafe for concurrent growth).
+    #
+    # Intended for host functions that need direct zero-copy access to linear memory.
     def to_slice : Bytes
       with_lock do
         @data

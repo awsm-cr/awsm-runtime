@@ -1,5 +1,11 @@
 require "json"
 
+# Core WebAssembly runtime store and entity container types.
+#
+# ```
+# store = Awsm::Runtime::Store.new
+# mem_idx = store.add_memory(Awsm::Runtime::Memory.new(Awsm::Types::Limits.new(1_u32)))
+# ```
 module Awsm::Runtime
   # The runtime store manages all WebAssembly runtime instances and their lifecycle.
   #
@@ -19,16 +25,16 @@ module Awsm::Runtime
   # store = Awsm::Runtime::Store.new
   #
   # # Add a function type
-  # func_type = FuncType.new(
-  #   params: ResultType.new([ValueType::I32]),
-  #   results: ResultType.new([ValueType::I32])
+  # func_type = Awsm::Types::FuncType.new(
+  #   params: Awsm::Types::ResultType.new([Awsm::Types::ValueType::I32]),
+  #   results: Awsm::Types::ResultType.new([Awsm::Types::ValueType::I32])
   # )
   # type_idx = store.add_type(func_type)
   #
   # # Add a host function
-  # host_fn = Store::HostFunction.new(func_type) do |args|
-  #   [Value.i32(args[0].as_i32 * 2)]
-  # end
+  # host_fn = Awsm::Runtime::Store::HostFunction.new(func_type, ->(args : Array(Awsm::Value)) {
+  #   [Awsm::Value.i32(args[0].as_i32 * 2)]
+  # })
   # func_idx = store.add_function(host_fn)
   # ```
   class Store
@@ -36,6 +42,11 @@ module Awsm::Runtime
     #
     # Function instances encapsulate executable code and provide a uniform interface
     # for both WebAssembly functions and host-provided functions.
+    #
+    # ```
+    # func : Awsm::Runtime::Store::FunctionInstance = store.function(0_u32)
+    # func.type.params.types.size
+    # ```
     abstract class FunctionInstance
       # Returns the function's type signature.
       #
@@ -54,7 +65,13 @@ module Awsm::Runtime
     # Represents a WebAssembly function defined within a module.
     #
     # WASM functions contain their code in the form of an AST and maintain
-    # a reference to their type signature and local variables.
+    # a reference to their type signature, local variables, and lazily compiled
+    # bytecode / tiered JIT machine code caches.
+    #
+    # ```
+    # wasm_fn = Awsm::Runtime::Store::WasmFunction.new(func_type, ast_func, "add")
+    # idx = store.add_function(wasm_fn)
+    # ```
     class WasmFunction < FunctionInstance
       # The function's type signature
       getter type : Types::FuncType
@@ -91,6 +108,9 @@ module Awsm::Runtime
       @jit_gas_optimized : JIT::CompiledJitFunction? = nil
       @jit_gas_optimized_attempted : Bool = false
 
+      # Lazily compiles and caches the flat bytecode (`CompiledFunction`) for this function.
+      #
+      # Returns the compiled bytecode, or `nil` if the function cannot be compiled.
       def compiled_bytecode : CompiledFunction?
         unless @bytecode_attempted
           @bytecode_attempted = true
@@ -99,6 +119,8 @@ module Awsm::Runtime
         @compiled_bytecode
       end
 
+      # Clears all cached baseline, optimized, and gas-metered JIT artifacts so the
+      # function will be recompiled on its next invocation.
       def reset_jit_cache : Nil
         @jit_baseline = nil
         @jit_baseline_attempted = false
@@ -110,10 +132,17 @@ module Awsm::Runtime
         @jit_gas_optimized_attempted = false
       end
 
-      # V8-style 2-tier JIT compilation (with optional zero-overhead-when-off gas metering):
-      # - Fast startup at `Tier::Baseline`
-      # - Automatic re-optimization to `Tier::Optimized` (peephole + fused ops + register allocation)
-      #   once `jit_call_count >= config.reopt_threshold`
+      # Compiles or retrieves a cached native JIT function using V8-style 2-tier compilation.
+      #
+      # Starts at `Tier::Baseline` for fast startup and automatically promotes to
+      # `Tier::Optimized` once `jit_call_count >= config.reopt_threshold`.
+      #
+      # Parameters:
+      # - `config`: JIT tiering configuration (defaults to `JIT::JitConfig.default`)
+      # - `gas_metering`: When `true`, compiles/returns the gas-metered variant
+      # - `memory64`: When `true`, lowers memory operations for 64-bit linear memory
+      #
+      # Returns the `JIT::CompiledJitFunction`, or `nil` if JIT compilation fails.
       def jit_function(config : JIT::JitConfig = JIT::JitConfig.default, gas_metering : Bool = false, memory64 : Bool = false) : JIT::CompiledJitFunction?
         want_optimized = config.initial_tier.optimized? || @jit_call_count >= config.reopt_threshold
         if gas_metering
@@ -177,6 +206,10 @@ module Awsm::Runtime
         @store = nil
       end
 
+      # Serializes the function's optional name, parameter types, and result types to JSON.
+      #
+      # Parameters:
+      # - `json`: The `JSON::Builder` to write into
       def to_json(json : JSON::Builder) : Nil
         json.object do
           json.field "name", @name if @name
@@ -224,13 +257,13 @@ module Awsm::Runtime
     #
     # ```
     # # Create a host function that doubles an i32
-    # func_type = FuncType.new(
-    #   params: ResultType.new([ValueType::I32]),
-    #   results: ResultType.new([ValueType::I32])
+    # func_type = Awsm::Types::FuncType.new(
+    #   params: Awsm::Types::ResultType.new([Awsm::Types::ValueType::I32]),
+    #   results: Awsm::Types::ResultType.new([Awsm::Types::ValueType::I32])
     # )
-    # host_fn = Store::HostFunction.new(func_type) do |args|
-    #   [Value.i32(args[0].as_i32 * 2)]
-    # end
+    # host_fn = Awsm::Runtime::Store::HostFunction.new(func_type, ->(args : Array(Awsm::Value)) {
+    #   [Awsm::Value.i32(args[0].as_i32 * 2)]
+    # })
     # ```
     class HostFunction < FunctionInstance
       # The function's type signature
@@ -262,6 +295,16 @@ module Awsm::Runtime
     # Tables are resizable arrays of references (typically function references).
     # They allow WebAssembly to implement indirect function calls and store references
     # that can't be stored in linear memory.
+    #
+    # ```
+    # table_type = Awsm::Types::TableType.new(
+    #   Awsm::Types::ValueType::FuncRef,
+    #   Awsm::Types::Limits.new(min: 2_u32, max: 10_u32)
+    # )
+    # table = Awsm::Runtime::Store::TableInstance.new(table_type)
+    # table.set(0_u32, 0_u32)
+    # table.get(0_u32) # => 0_u32
+    # ```
     class TableInstance
       # The table's type, including element type and size limits
       getter table_type : Types::TableType
@@ -334,6 +377,13 @@ module Awsm::Runtime
     #
     # Globals are typed values that can be either mutable or immutable.
     # They provide module-wide state storage.
+    #
+    # ```
+    # gtype = Awsm::Types::GlobalType.new(Awsm::Types::ValueType::I32, mutable: true)
+    # global = Awsm::Runtime::Store::GlobalInstance.new(gtype, Awsm::Value.i32(0))
+    # global.set(Awsm::Value.i32(42))
+    # global.get.as_i32 # => 42
+    # ```
     class GlobalInstance
       # The global's type, including value type and mutability
       getter global_type : Types::GlobalType
@@ -663,6 +713,12 @@ module Awsm::Runtime
 
     # --- Wasm 3.0 GC Heap & Exception Storage ---
 
+    # Allocates a WasmGC struct instance in the store's GC heap.
+    #
+    # Parameters:
+    # - `inst`: The `GcStructInstance` to store
+    #
+    # Returns the store address (`UInt32`) of the allocated struct.
     def add_struct(inst : GcStructInstance) : UInt32
       with_lock do
         @structs << inst
@@ -670,6 +726,13 @@ module Awsm::Runtime
       end
     end
 
+    # Retrieves a WasmGC struct instance by its store address.
+    #
+    # Parameters:
+    # - `addr`: Store address of the struct
+    #
+    # Returns the `GcStructInstance` at `addr`.
+    # Raises `Error::Trap` if `addr` is out of bounds.
     def gc_struct(addr : UInt32) : GcStructInstance
       with_lock do
         raise Error::Trap.new("Invalid struct reference: #{addr}") if addr >= @structs.size
@@ -677,6 +740,12 @@ module Awsm::Runtime
       end
     end
 
+    # Allocates a WasmGC array instance in the store's GC heap.
+    #
+    # Parameters:
+    # - `inst`: The `GcArrayInstance` to store
+    #
+    # Returns the store address (`UInt32`) of the allocated array.
     def add_array(inst : GcArrayInstance) : UInt32
       with_lock do
         @arrays << inst
@@ -684,6 +753,13 @@ module Awsm::Runtime
       end
     end
 
+    # Retrieves a WasmGC array instance by its store address.
+    #
+    # Parameters:
+    # - `addr`: Store address of the array
+    #
+    # Returns the `GcArrayInstance` at `addr`.
+    # Raises `Error::Trap` if `addr` is out of bounds.
     def gc_array(addr : UInt32) : GcArrayInstance
       with_lock do
         raise Error::Trap.new("Invalid array reference: #{addr}") if addr >= @arrays.size
@@ -691,6 +767,12 @@ module Awsm::Runtime
       end
     end
 
+    # Registers a Wasm 3.0 exception tag instance in the store.
+    #
+    # Parameters:
+    # - `tag`: The `TagInstance` to add
+    #
+    # Returns the store address (`UInt32`) of the added tag.
     def add_tag(tag : TagInstance) : UInt32
       with_lock do
         @tags << tag
@@ -698,6 +780,13 @@ module Awsm::Runtime
       end
     end
 
+    # Retrieves a Wasm 3.0 exception tag instance by its store address.
+    #
+    # Parameters:
+    # - `addr`: Store address of the tag
+    #
+    # Returns the `TagInstance` at `addr`.
+    # Raises `Error::Trap` if `addr` is out of bounds.
     def tag(addr : UInt32) : TagInstance
       with_lock do
         raise Error::Trap.new("Invalid tag index: #{addr}") if addr >= @tags.size
@@ -705,6 +794,12 @@ module Awsm::Runtime
       end
     end
 
+    # Allocates a thrown Wasm 3.0 exception instance in the store.
+    #
+    # Parameters:
+    # - `exn`: The `ExnInstance` carrying the tag address and payload values
+    #
+    # Returns the store address (`UInt32`) of the allocated exception.
     def add_exn(exn : ExnInstance) : UInt32
       with_lock do
         @exns << exn
@@ -712,6 +807,13 @@ module Awsm::Runtime
       end
     end
 
+    # Retrieves a Wasm 3.0 exception instance by its store address.
+    #
+    # Parameters:
+    # - `addr`: Store address of the exception
+    #
+    # Returns the `ExnInstance` at `addr`.
+    # Raises `Error::Trap` if `addr` is out of bounds.
     def exn(addr : UInt32) : ExnInstance
       with_lock do
         raise Error::Trap.new("Invalid exception reference: #{addr}") if addr >= @exns.size

@@ -1,4 +1,20 @@
+# Core WebAssembly runtime namespace with Wasm 3.0 execution extensions.
+#
+# ```
+# store = Awsm::Runtime::Store.new
+# executor = Awsm::Runtime::Executor.new(store)
+# executor.tag_addrs = [0_u32]
+# ```
 module Awsm::Runtime
+  # Reopened `Executor` implementing WebAssembly 3.0 instructions including
+  # tail calls (`return_call*`), typed function references (`call_ref`, `br_on_null`),
+  # exception handling (`throw`, `throw_ref`, `try_table`), and WasmGC (`0xFB`).
+  #
+  # ```
+  # store = Awsm::Runtime::Store.new
+  # executor = Awsm::Runtime::Executor.new(store)
+  # executor.tag_addrs = [] of UInt32
+  # ```
   class Executor
     # Instance tag address space (for Wasm 3.0 exception handling)
     property tag_addrs : Array(UInt32)? = nil

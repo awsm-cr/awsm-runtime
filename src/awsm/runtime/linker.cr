@@ -1,18 +1,43 @@
 require "json"
 
+# Core WebAssembly runtime types for linking and resolving module imports.
+#
+# ```
+# linker = Awsm::Runtime::Linker.new
+# linker.define_func_i32_i32("env", "double") { |x| x * 2 }
+# ```
 module Awsm::Runtime
-  # Linker - manages host imports for WASM modules
-  # Allows registering host functions that can be imported by WASM modules
+  # Manages host-provided and cross-module imports for WebAssembly module instantiation.
+  #
+  # `Linker` maps `(module_name, name)` pairs to runtime import values (functions,
+  # tables, memories, or globals) and can instantiate `AST::Module` objects against
+  # a `Store`. All `define_*` methods return `self` for fluent chaining.
+  #
+  # ```
+  # store = Awsm::Runtime::Store.new
+  # linker = Awsm::Runtime::Linker.new
+  #
+  # linker
+  #   .define_func_i32("env", "log") { |x| puts x }
+  #   .define_func_i32_i32__i32("env", "add") { |a, b| a + b }
+  #
+  # instance = linker.instantiate(store, wasm_module)
+  # ```
   class Linker
-    # Import value - can be a function, table, memory, or global
+    # Union of all runtime instance types that can be registered as module imports.
     alias ImportValue = Store::FunctionInstance | Store::TableInstance | Memory | Store::GlobalInstance
 
     @imports : Hash(String, Hash(String, ImportValue))
 
+    # Creates a new empty `Linker` with no registered imports.
     def initialize
       @imports = {} of String => Hash(String, ImportValue)
     end
 
+    # Serializes the registered import module and item names to JSON.
+    #
+    # Parameters:
+    # - `json`: The `JSON::Builder` to write into
     def to_json(json : JSON::Builder) : Nil
       json.object do
         json.field "imports" do
@@ -29,8 +54,23 @@ module Awsm::Runtime
       end
     end
 
-    # Define a host function
-    # Returns self for chaining
+    # Registers a host function callback under `(module_name, name)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace (e.g., `"env"` or `"wasi_snapshot_preview1"`)
+    # - `name`: Import function name
+    # - `func_type`: WebAssembly function signature (`Types::FuncType`)
+    # - `&block`: Callback invoked with argument `Array(Value)` and returning result `Array(Value)`
+    #
+    # Returns `self` for method chaining.
+    #
+    # ```
+    # sig = Awsm::Types::FuncType.new(
+    #   Awsm::Types::ResultType.new([Awsm::Types::ValueType::I32]),
+    #   Awsm::Types::ResultType.new([Awsm::Types::ValueType::I32])
+    # )
+    # linker.define_function("env", "inc", sig) { |args| [Awsm::Value.i32(args[0].as_i32 + 1)] }
+    # ```
     def define_function(module_name : String, name : String, func_type : Types::FuncType, &block : Array(Value) -> Array(Value)) : self
       module_imports = @imports[module_name] ||= {} of String => ImportValue
       callback = ->(args : Array(Value)) { block.call(args) }
@@ -39,15 +79,29 @@ module Awsm::Runtime
       self
     end
 
-    # Define an existing function instance (e.g., from another module's export)
+    # Registers an existing `Store::FunctionInstance` (such as another module's exported
+    # function or a pre-built `Store::HostFunction`) under `(module_name, name)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import function name
+    # - `func`: Existing function instance to bind
+    #
+    # Returns `self` for method chaining.
     def define_function(module_name : String, name : String, func : Store::FunctionInstance) : self
       module_imports = @imports[module_name] ||= {} of String => ImportValue
       module_imports[name] = func
       self
     end
 
-    # Convenience method for functions with specific signatures
-    # For (i32) -> (i32)
+    # Convenience method to register a host function with signature `(i32) -> (i32)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import function name
+    # - `&block`: Callback taking an `Int32` and returning an `Int32`
+    #
+    # Returns `self` for method chaining.
     def define_func_i32_i32(module_name : String, name : String, &block : Int32 -> Int32) : self
       func_type = Types::FuncType.new(
         Types::ResultType.new([Types::ValueType::I32]),
@@ -59,7 +113,14 @@ module Awsm::Runtime
       end
     end
 
-    # For (i32, i32) -> (i32)
+    # Convenience method to register a host function with signature `(i32, i32) -> (i32)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import function name
+    # - `&block`: Callback taking two `Int32` arguments and returning an `Int32`
+    #
+    # Returns `self` for method chaining.
     def define_func_i32_i32__i32(module_name : String, name : String, &block : Int32, Int32 -> Int32) : self
       func_type = Types::FuncType.new(
         Types::ResultType.new([Types::ValueType::I32, Types::ValueType::I32]),
@@ -71,7 +132,14 @@ module Awsm::Runtime
       end
     end
 
-    # For (i32) -> ()
+    # Convenience method to register a host function with signature `(i32) -> ()`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import function name
+    # - `&block`: Callback taking an `Int32` and returning `Nil`
+    #
+    # Returns `self` for method chaining.
     def define_func_i32(module_name : String, name : String, &block : Int32 -> Nil) : self
       func_type = Types::FuncType.new(
         Types::ResultType.new([Types::ValueType::I32]),
@@ -83,7 +151,14 @@ module Awsm::Runtime
       end
     end
 
-    # For () -> (i32)
+    # Convenience method to register a host function with signature `() -> (i32)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import function name
+    # - `&block`: Zero-argument callback returning an `Int32`
+    #
+    # Returns `self` for method chaining.
     def define_func__i32(module_name : String, name : String, &block : -> Int32) : self
       func_type = Types::FuncType.new(
         Types::ResultType.new([] of Types::ValueType),
@@ -95,43 +170,91 @@ module Awsm::Runtime
       end
     end
 
-    # Define a table import
+    # Registers a table import under `(module_name, name)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import table name
+    # - `table`: The `Store::TableInstance` to provide
+    #
+    # Returns `self` for method chaining.
     def define_table(module_name : String, name : String, table : Store::TableInstance) : self
       module_imports = @imports[module_name] ||= {} of String => ImportValue
       module_imports[name] = table
       self
     end
 
-    # Define a memory import
+    # Registers a linear memory import under `(module_name, name)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import memory name
+    # - `memory`: The `Memory` instance to provide
+    #
+    # Returns `self` for method chaining.
     def define_memory(module_name : String, name : String, memory : Memory) : self
       module_imports = @imports[module_name] ||= {} of String => ImportValue
       module_imports[name] = memory
       self
     end
 
-    # Define a global import
+    # Registers a global variable import under `(module_name, name)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import global name
+    # - `global`: The `Store::GlobalInstance` to provide
+    #
+    # Returns `self` for method chaining.
     def define_global(module_name : String, name : String, global : Store::GlobalInstance) : self
       module_imports = @imports[module_name] ||= {} of String => ImportValue
       module_imports[name] = global
       self
     end
 
-    # Get an import value
+    # Looks up a registered import value by module and item name.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import item name
+    #
+    # Returns the registered `ImportValue`, or `nil` if not found.
     def get(module_name : String, name : String) : ImportValue?
       @imports[module_name]?.try &.[name]?
     end
 
-    # Check if an import exists
+    # Returns `true` if an import is registered for `(module_name, name)`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    # - `name`: Import item name
     def has?(module_name : String, name : String) : Bool
       @imports[module_name]?.try(&.has_key?(name)) || false
     end
 
-    # Get all imports for a module
+    # Returns all imports registered under `module_name`.
+    #
+    # Parameters:
+    # - `module_name`: Import module namespace
+    #
+    # Returns a hash mapping item names to their `ImportValue` (empty if none exist).
     def module_imports(module_name : String) : Hash(String, ImportValue)
       @imports[module_name]? || {} of String => ImportValue
     end
 
-    # Instantiate a module with the imports from this linker
+    # Instantiates a parsed WebAssembly module using the imports registered in this linker.
+    #
+    # Parameters:
+    # - `store`: Runtime `Store` that will own the instantiated entities
+    # - `mod`: Parsed `AST::Module` to instantiate
+    #
+    # Returns the newly created `ModuleInstance`.
+    # Raises `Error::ImportError` if a required import is missing or has an incompatible kind.
+    #
+    # ```
+    # instance = linker.instantiate(store, mod)
+    # results = instance.call("main", [] of Awsm::Value)
+    # ```
     def instantiate(store : Store, mod : AST::Module) : ModuleInstance
       ModuleInstance.new(store, mod, self)
     end

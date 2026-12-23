@@ -1,5 +1,11 @@
 require "logit"
 
+# Core WebAssembly runtime execution engine.
+#
+# ```
+# store = Awsm::Runtime::Store.new
+# executor = Awsm::Runtime::Executor.new(store)
+# ```
 module Awsm::Runtime
   # The executor manages the execution context for running WebAssembly instructions.
   #
@@ -30,7 +36,7 @@ module Awsm::Runtime
   # executor = Awsm::Runtime::Executor.new(store)
   #
   # # Execute a function by index
-  # results = executor.call(func_idx, [Value.i32(42)])
+  # results = executor.call(func_idx, [Awsm::Value.i32(42)])
   # ```
   class Executor
     # The store containing all runtime instances
@@ -121,7 +127,12 @@ module Awsm::Runtime
     # - `args`: Array of arguments matching the function's parameter types
     #
     # Returns an array of values matching the function's result types.
-    # Raises `WrongNumberOfArguments` if the argument count doesn't match.
+    # Raises `Error::WrongNumberOfArguments` if the argument count doesn't match.
+    #
+    # ```
+    # results = executor.call(0_u32, [Awsm::Value.i32(10), Awsm::Value.i32(20)])
+    # results[0].as_i32 # => 30
+    # ```
     def call(func_idx : UInt32, args : Array(Value)) : Array(Value)
       func = @store.function(func_idx)
 
@@ -170,7 +181,12 @@ module Awsm::Runtime
     # - `args`: Array of arguments matching the function's parameter types
     #
     # Returns an array of values matching the function's result types.
-    # Raises `CallStackLimitExceeded` if the call stack depth limit is exceeded.
+    # Raises `Error::CallStackLimitExceeded`, `Error::GasExhausted`, or `Error::RuntimeError`
+    # if execution traps or JIT compilation fails.
+    #
+    # ```
+    # results = executor.execute_function(wasm_func, [Awsm::Value.i32(5)])
+    # ```
     def execute_function(func : Store::WasmFunction, args : Array(Value)) : Array(Value)
       # 100% JIT-only execution (with JIT gas metering & exact instruction counting)!
       mem64 = if addrs = @memory_addrs
@@ -1598,7 +1614,16 @@ module Awsm::Runtime
       end
     end
 
-    # Execute memory.size and memory.grow (supports multi-memory and memory64)
+    # Executes `memory.size` and `memory.grow` instructions (supporting multi-memory and `memory64`).
+    #
+    # For `memory.size`, pushes the current page count (`i32` or `i64` for `memory64`).
+    # For `memory.grow`, pops the requested page delta, checks `ExecutionLimits#max_memory_pages`,
+    # attempts to grow the memory, and pushes the previous page count or `-1` on failure.
+    #
+    # Parameters:
+    # - `instr`: The `AST::MemorySizeGrowInstruction` to execute
+    #
+    # Raises `Error::InvalidMemoryIndex` if `instr.mem_idx` is out of bounds.
     def execute_memory_size_grow(instr : AST::MemorySizeGrowInstruction) : Nil
       memory_addrs = @memory_addrs || raise Error::InvalidMemoryIndex.new(instr.mem_idx)
       raise Error::InvalidMemoryIndex.new(instr.mem_idx) if instr.mem_idx >= memory_addrs.size
@@ -1711,7 +1736,15 @@ module Awsm::Runtime
       end
     end
 
-    # Execute FC-prefixed instruction (saturating truncate operations)
+    # Executes `0xFC`-prefixed saturating float-to-integer truncation instructions
+    # (`i32.trunc_sat_f32_s/u`, `i32.trunc_sat_f64_s/u`, `i64.trunc_sat_f32_s/u`,
+    # `i64.trunc_sat_f64_s/u`).
+    #
+    # Pops a floating-point value from the operand stack and pushes the saturated integer
+    # result (`0` for `NaN`, clamped to target min/max on overflow) without trapping.
+    #
+    # Parameters:
+    # - `instr`: The `AST::FcInstruction` to execute
     def execute_fc(instr : AST::FcInstruction) : Nil
       case instr.fc_opcode
       when .i32_trunc_sat_f32_s?
@@ -1765,7 +1798,17 @@ module Awsm::Runtime
       end
     end
 
-    # Execute memory.init instruction
+    # Executes the bulk-memory `memory.init` instruction.
+    #
+    # Pops byte length `n`, source offset `s`, and destination address `d` from the operand
+    # stack and copies `n` bytes from passive data segment `instr.data_idx` into memory
+    # `instr.mem_idx`.
+    #
+    # Parameters:
+    # - `instr`: The `AST::MemoryInitInstruction` specifying target memory and data segment
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if the source or destination range is out of bounds,
+    # or raises if the data segment has already been dropped.
     def execute_memory_init(instr : AST::MemoryInitInstruction) : Nil
       n = @operand_stack.pop_i32.to_u32
       s = @operand_stack.pop_i32.to_u32
@@ -1787,12 +1830,24 @@ module Awsm::Runtime
       end
     end
 
-    # Execute data.drop instruction
+    # Executes the bulk-memory `data.drop` instruction, releasing the passive data segment
+    # at `instr.data_idx` in the store.
+    #
+    # Parameters:
+    # - `instr`: The `AST::DataDropInstruction` specifying the data segment index
     def execute_data_drop(instr : AST::DataDropInstruction) : Nil
       @store.drop_data_segment(instr.data_idx)
     end
 
-    # Execute memory.copy instruction
+    # Executes the bulk-memory `memory.copy` instruction with overlap-safe semantics.
+    #
+    # Pops byte count `n`, source offset `s`, and destination offset `d` from the operand
+    # stack and copies `n` bytes from `instr.src_mem` to `instr.dest_mem`.
+    #
+    # Parameters:
+    # - `instr`: The `AST::MemoryCopyInstruction` specifying source and destination memories
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if either range exceeds its memory's byte size.
     def execute_memory_copy(instr : AST::MemoryCopyInstruction) : Nil
       n = @operand_stack.pop_i32.to_u32
       s = @operand_stack.pop_i32.to_u32
@@ -1823,7 +1878,15 @@ module Awsm::Runtime
       end
     end
 
-    # Execute memory.fill instruction
+    # Executes the bulk-memory `memory.fill` instruction.
+    #
+    # Pops byte count `n`, fill byte `val`, and destination offset `d` from the operand stack
+    # and writes `val` to `n` consecutive bytes in `instr.mem_idx`.
+    #
+    # Parameters:
+    # - `instr`: The `AST::MemoryFillInstruction` specifying the target memory
+    #
+    # Raises `Error::MemoryAccessOutOfBounds` if `d + n` exceeds the memory's byte size.
     def execute_memory_fill(instr : AST::MemoryFillInstruction) : Nil
       n = @operand_stack.pop_i32.to_u32
       val = @operand_stack.pop_i32.to_u8
@@ -1842,7 +1905,16 @@ module Awsm::Runtime
       end
     end
 
-    # Execute table.init instruction
+    # Executes the reference-types `table.init` instruction.
+    #
+    # Pops count `n`, source offset `s`, and destination index `d` from the operand stack
+    # and copies `n` elements from element segment `instr.elem_idx` into table `instr.table_idx`.
+    #
+    # Parameters:
+    # - `instr`: The `AST::TableInitInstruction` specifying target table and element segment
+    #
+    # Raises `Error::InvalidTableIndex` if the table index is invalid, or raises on dropped
+    # segment or out-of-bounds access.
     def execute_table_init(instr : AST::TableInitInstruction) : Nil
       n = @operand_stack.pop_i32.to_u32
       s = @operand_stack.pop_i32.to_u32
@@ -1871,12 +1943,25 @@ module Awsm::Runtime
       end
     end
 
-    # Execute elem.drop instruction
+    # Executes the `elem.drop` instruction, releasing the passive element segment
+    # at `instr.elem_idx` in the store.
+    #
+    # Parameters:
+    # - `instr`: The `AST::ElemDropInstruction` specifying the element segment index
     def execute_elem_drop(instr : AST::ElemDropInstruction) : Nil
       @store.drop_elem_segment(instr.elem_idx)
     end
 
-    # Execute table.copy instruction
+    # Executes the `table.copy` instruction with overlap-safe semantics.
+    #
+    # Pops element count `n`, source index `s`, and destination index `d` from the operand
+    # stack and copies `n` elements from `instr.src_table` to `instr.dest_table`.
+    #
+    # Parameters:
+    # - `instr`: The `AST::TableCopyInstruction` specifying source and destination tables
+    #
+    # Raises `Error::InvalidTableIndex` if either table index is invalid, or raises on
+    # out-of-bounds table access.
     def execute_table_copy(instr : AST::TableCopyInstruction) : Nil
       n = @operand_stack.pop_i32.to_u32
       s = @operand_stack.pop_i32.to_u32
@@ -1920,7 +2005,17 @@ module Awsm::Runtime
       end
     end
 
-    # Execute table.grow instruction
+    # Executes the `table.grow` instruction.
+    #
+    # Pops growth `delta` (`i32`, treated as unsigned) and initial reference `val` from the
+    # operand stack, checks `ExecutionLimits#max_table_elements`, grows `instr.table_idx`,
+    # and pushes the previous table size (or `-1` on failure).
+    #
+    # Parameters:
+    # - `instr`: The `AST::TableGrowInstruction` specifying the target table
+    #
+    # Raises `Error::InvalidTableIndex` if the table index is invalid, or `Error::TypeMismatch`
+    # if `val` does not match the table's element type.
     def execute_table_grow_instr(instr : AST::TableGrowInstruction) : Nil
       # The delta is an i32 but treated as unsigned per WASM spec
       delta = @operand_stack.pop_i32.unsafe_as(UInt32)
@@ -1966,7 +2061,13 @@ module Awsm::Runtime
       @operand_stack.push(Value.i32(result))
     end
 
-    # Execute table.size instruction
+    # Executes the `table.size` instruction, pushing the current element count of
+    # `instr.table_idx` onto the operand stack as an `i32`.
+    #
+    # Parameters:
+    # - `instr`: The `AST::TableSizeInstruction` specifying the target table
+    #
+    # Raises `Error::InvalidTableIndex` if the table index is invalid.
     def execute_table_size_instr(instr : AST::TableSizeInstruction) : Nil
       # Resolve table index through instance address space if available
       table_addr = if (table_addrs = @table_addrs)
@@ -1979,7 +2080,16 @@ module Awsm::Runtime
       @operand_stack.push(Value.i32(table.size.to_i32))
     end
 
-    # Execute table.fill instruction
+    # Executes the `table.fill` instruction.
+    #
+    # Pops count `n`, fill reference `val`, and starting index `i` from the operand stack
+    # and fills `n` consecutive slots in `instr.table_idx` with `val`.
+    #
+    # Parameters:
+    # - `instr`: The `AST::TableFillInstruction` specifying the target table
+    #
+    # Raises `Error::InvalidTableIndex` if the table index is invalid, `Error::TypeMismatch`
+    # if `val` does not match the table's element type, or raises on out-of-bounds access.
     def execute_table_fill_instr(instr : AST::TableFillInstruction) : Nil
       n = @operand_stack.pop_i32.to_u32
       val = @operand_stack.pop

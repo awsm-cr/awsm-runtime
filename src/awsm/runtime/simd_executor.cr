@@ -1,4 +1,18 @@
+# Core WebAssembly runtime namespace with 128-bit SIMD and Relaxed SIMD execution support.
+#
+# ```
+# store = Awsm::Runtime::Store.new
+# executor = Awsm::Runtime::Executor.new(store)
+# ```
 module Awsm::Runtime
+  # Reopened `Executor` providing 128-bit WebAssembly SIMD and Relaxed SIMD
+  # (`0xFD`-prefixed) instruction execution handlers.
+  #
+  # ```
+  # store = Awsm::Runtime::Store.new
+  # executor = Awsm::Runtime::Executor.new(store)
+  # executor.execute_function_body(simd_instructions)
+  # ```
   class Executor
     # Saturating helpers
     @[AlwaysInline]

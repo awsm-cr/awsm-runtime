@@ -2,16 +2,16 @@
 
 [![CI](https://github.com/awsm-cr/awsm-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/awsm-cr/awsm-runtime/actions/workflows/ci.yml)
 
-Core **WebAssembly 3.0 execution engine** in pure Crystal. `awsm-runtime` provides the `Store`, `Memory`, `Table`, `Global`, `GCHeap`, `Linker`, `ModuleInstance`, `ExecutionLimits`, unboxed-stack `FlatVM`, full AST/SIMD/Wasm 3.0 executors, and automatic multi-tier native JIT execution via [`awsm-jit`](https://github.com/awsm-cr/awsm-jit).
+Core **100% JIT-only WebAssembly 3.0 execution engine** in pure Crystal. `awsm-runtime` provides the `Store`, `Memory`, `Table`, `Global`, `GCHeap`, `Linker`, `ModuleInstance`, `ExecutionLimits`, and automatic multi-tier native JIT execution via [`awsm-jit`](https://github.com/awsm-cr/awsm-jit) — with **no interpreter loop**.
 
 Use `awsm-runtime` (paired with `awsm-wasm` and `awsm-validator`) when you want a fast, sandboxed, Fiber-friendly WebAssembly compute runtime without pulling in WASI, Component Model, or text parsers.
 
 ## Features & Capabilities
 
-- **Multi-Tier Execution**:
-  - Automatically promotes hot scalar functions to native machine code via `awsm-jit` (`Tier::Baseline` → `Tier::Optimized` with register allocation)
-  - Fast unboxed `UInt64`-stack `FlatVM` for bytecode execution and non-JIT architectures
-  - Complete AST fallback for SIMD, WasmGC, Exception Handling, tables, and multi-memory
+- **100% Tiered JIT Execution (Zero Interpreter)**:
+  - Compiles every function on call 1 at `Tier::Baseline` for fast startup, then automatically re-optimizes hot functions to `Tier::Optimized` (peephole optimizer, fused super-instructions, GPR/FP register allocation, typed Top-of-Stack register caching, and cross-function native calls)
+  - Optional **native JIT gas metering** (`ExecutionLimits#max_instructions`) — emits zero gas instructions when unlimited, and enforces exact instruction budgets with `GasExhausted` bailouts when enabled
+  - Native `RuntimeHelper` trampoline seamlessly handles host imports, `call_indirect`, `call_ref`, `memory.grow/copy/fill`, multi-memory, WasmGC, SIMD, and Exception Handling right from JIT machine code
 - **Full WebAssembly 3.0 Core Coverage**:
   - 128-bit SIMD (`0xFD`) and Relaxed SIMD (`0x100..0x113`) via `SimdExecutor`
   - WasmGC (`0xFB`): `GCHeap` with structs, arrays, `i31`, runtime subtyping & casts (`ref.test`, `ref.cast`, `br_on_cast`)

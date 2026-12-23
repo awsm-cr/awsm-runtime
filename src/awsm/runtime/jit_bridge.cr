@@ -1,29 +1,106 @@
 require "awsm-jit"
 
+# Core WebAssembly runtime bridge integrating `awsm-runtime` with `awsm-jit`.
+#
+# ```
+# bc = Awsm::Runtime::BytecodeCompiler.compile(wasm_func)
+# ```
 module Awsm::Runtime
+  # Compiles `Store::WasmFunction` AST bodies into flat bytecode for JIT lowering.
+  #
+  # ```
+  # compiled = Awsm::Runtime::BytecodeCompiler.compile(wasm_func)
+  # ```
   module BytecodeCompiler
+    # Compiles a `Store::WasmFunction` into a `CompiledFunction` bytecode representation.
+    #
+    # Parameters:
+    # - `func`: The WebAssembly function instance to compile
+    #
+    # Returns a `CompiledFunction`, or `nil` if the function cannot be lowered to flat bytecode.
+    #
+    # ```
+    # compiled = Awsm::Runtime::BytecodeCompiler.compile(wasm_func)
+    # ```
     def self.compile(func : Store::WasmFunction) : CompiledFunction?
       compile(func.type, func.code, func.locals)
     end
   end
 
+  # Runtime-aware extensions to the JIT execution engine, providing C-ABI helper
+  # trampolines and store-backed invocation overloads.
+  #
+  # ```
+  # results = Awsm::Runtime::JIT::Engine.run(
+  #   jit_fn, [Awsm::Value.i32(7)], store, memory_addrs, limits
+  # )
+  # ```
   module JIT::Engine
-    # Per-call state passed via `JitContext#helper_data` when a JIT function invokes
-    # `FlatOpKind::RuntimeHelper`, `TryPush`/`TryPop`, or `HostFunction` calls.
+    # Per-call runtime context passed via `JitContext#helper_data` whenever JIT-compiled
+    # machine code invokes a `FlatOpKind::RuntimeHelper`, `TryPush`/`TryPop`, or a
+    # host/external function call.
+    #
+    # Holds references to the `Store`, module address tables, execution limits, side-table
+    # AST helper ops, active `try_table` stack, and a boxed-value arena for non-scalar
+    # WebAssembly values (`v128`, references, GC objects).
+    #
+    # ```
+    # state = Awsm::Runtime::JIT::Engine::RuntimeHelperState.new(
+    #   store, memory_addrs, table_addrs, function_addrs, tag_addrs,
+    #   Awsm::Runtime::ExecutionLimits.default, [] of Awsm::AST::Instruction
+    # )
+    # raw = state.box_value(Awsm::Value.i32(42))
+    # state.unbox_value(raw, Awsm::Types::ValueType::I32).as_i32 # => 42
+    # ```
     class RuntimeHelperState
+      # Runtime store owning memories, tables, functions, globals, tags, and GC objects.
       getter store : Store
+
+      # Module-to-store linear memory address mapping, if any.
       getter memory_addrs : Array(UInt32)?
+
+      # Module-to-store table address mapping, if any.
       getter table_addrs : Array(UInt32)?
+
+      # Module-to-store function address mapping, if any.
       getter function_addrs : Array(UInt32)?
+
+      # Module-to-store exception tag address mapping, if any.
       getter tag_addrs : Array(UInt32)?
+
+      # Execution limits enforced during helper calls (gas, call depth, memory growth).
       getter limits : ExecutionLimits
+
+      # Side-table of AST instructions invoked via `FlatOpKind::RuntimeHelper`.
       getter helper_ops : Array(AST::Instruction)
+
+      # Compiled `try_table` catch tables indexed by `TryPush` table ID.
       getter try_tables : Array(Array(TryCatchEntry))
+
+      # Active `AST::Module` used for type and subtype resolution.
       getter current_module : AST::Module?
+
+      # Arena holding boxed non-scalar `Value`s (`v128`, references, GC structs/arrays).
       getter value_arena : Array(Value)
+
+      # Stack of active `try_table` handler indices for exception unwinding.
       getter try_stack : Array(Int32)
+
+      # Pending Crystal exception captured across the C-ABI trampoline boundary.
       property pending_error : Exception? = nil
 
+      # Creates a new `RuntimeHelperState` for a single JIT invocation.
+      #
+      # Parameters:
+      # - `store`: Runtime `Store`
+      # - `memory_addrs`: Module memory address table (or `nil`)
+      # - `table_addrs`: Module table address table (or `nil`)
+      # - `function_addrs`: Module function address table (or `nil`)
+      # - `tag_addrs`: Module exception tag address table (or `nil`)
+      # - `limits`: Active `ExecutionLimits`
+      # - `helper_ops`: AST instructions referenced by JIT helper call sites
+      # - `try_tables`: Compiled exception catch tables for `try_table` blocks
+      # - `current_module`: Active `AST::Module` for type lookups (optional)
       def initialize(
         @store : Store,
         @memory_addrs : Array(UInt32)?,
@@ -39,6 +116,16 @@ module Awsm::Runtime
         @try_stack = [] of Int32
       end
 
+      # Encodes a `Value` into a 64-bit JIT stack slot.
+      #
+      # Scalar numeric values (`i32`, `i64`, `f32`, `f64`) are stored directly as raw
+      # bits; all other values (`v128`, references, GC objects) are appended to
+      # `value_arena` and represented by their arena index.
+      #
+      # Parameters:
+      # - `v`: Runtime `Value` to encode
+      #
+      # Returns the encoded `UInt64` stack slot representation.
       def box_value(v : Value) : UInt64
         case v.kind
         when .i32? then v.as_i32.unsafe_as(UInt32).to_u64
@@ -52,6 +139,13 @@ module Awsm::Runtime
         end
       end
 
+      # Decodes a 64-bit JIT stack slot back into a typed `Value`.
+      #
+      # Parameters:
+      # - `raw`: Raw `UInt64` value popped from the JIT operand stack
+      # - `type`: Expected `Types::ValueType`
+      #
+      # Returns the reconstructed `Value` (reading from `value_arena` for non-scalar types).
       def unbox_value(raw : UInt64, type : Types::ValueType) : Value
         case type
         when .i32? then Value.i32((raw & 0xFFFF_FFFF_u64).to_u32.unsafe_as(Int32))
@@ -519,7 +613,43 @@ module Awsm::Runtime
       sub.super_types.any? { |sup| is_subtype?(mod, sup, target) }
     end
 
-    # Store-aware convenience overload used by `awsm-runtime`.
+    # Executes a JIT-compiled WebAssembly function with full `Store` integration.
+    #
+    # Automatically binds linear memory 0, synchronizes module globals in and out,
+    # attaches the C-ABI `JIT_HELPER_TRAMPOLINE` for runtime helper / host calls /
+    # WasmGC / SIMD / exception handling, and re-raises any trapped or thrown
+    # `Awsm::Error` captured inside the trampoline.
+    #
+    # Parameters:
+    # - `jit_fn`: Compiled native function to execute
+    # - `args`: Input argument values matching the function's parameter types
+    # - `store`: Runtime `Store`
+    # - `memory_addrs`: Module memory address table (or `nil`)
+    # - `limits`: Active `ExecutionLimits`
+    # - `config`: JIT execution configuration (defaults to `JitConfig.default`)
+    # - `func_table`: Pointer to the module-wide direct-call JIT function table
+    # - `func_table_size`: Number of entries in `func_table`
+    # - `global_addrs`: Module global address table to synchronize (optional)
+    # - `gas_used_out`: Optional output pointer receiving the updated instruction count
+    # - `helper_ops`: Side-table AST instructions for `RuntimeHelper` ops
+    # - `table_addrs`: Module table address table (optional)
+    # - `function_addrs`: Module function address table (optional)
+    # - `current_module`: Active `AST::Module` for type lookups (optional)
+    # - `tag_addrs`: Module exception tag address table (optional)
+    # - `try_tables`: Compiled `try_table` catch tables (optional)
+    # - `initial_call_depth`: Current nested call depth (defaults to `0`)
+    #
+    # Returns the function's result `Array(Value)`, or `nil` if the underlying JIT
+    # engine declines execution.
+    # Raises `Error::Trap`, `Error::GasExhausted`, `Error::CallStackLimitExceeded`,
+    # `WasmThrownException`, or other `Error::Base` subclasses on runtime traps.
+    #
+    # ```
+    # results = Awsm::Runtime::JIT::Engine.run(
+    #   jit_fn, [Awsm::Value.i32(2), Awsm::Value.i32(3)],
+    #   store, memory_addrs, Awsm::Runtime::ExecutionLimits.default
+    # )
+    # ```
     def self.run(
       jit_fn : CompiledJitFunction,
       args : Array(Value),

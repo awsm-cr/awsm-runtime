@@ -1,5 +1,12 @@
 require "logit"
 
+# Core WebAssembly runtime types for module instantiation and invocation.
+#
+# ```
+# store = Awsm::Runtime::Store.new
+# linker = Awsm::Runtime::Linker.new
+# instance = Awsm::Runtime::ModuleInstance.new(store, wasm_module, linker)
+# ```
 module Awsm::Runtime
   # Represents an instantiated WebAssembly module.
   #
@@ -21,13 +28,13 @@ module Awsm::Runtime
   # linker = Awsm::Runtime::Linker.new
   #
   # # Add imports
-  # linker.define("env", "log", host_function)
+  # linker.define_func_i32("env", "log") { |x| puts x }
   #
   # # Instantiate module
-  # instance = Awsm::Runtime::ModuleInstance.new(store, module, linker)
+  # instance = Awsm::Runtime::ModuleInstance.new(store, wasm_module, linker)
   #
   # # Call exported function
-  # results = instance.call("add", [Value.i32(2), Value.i32(3)])
+  # results = instance.call("add", [Awsm::Value.i32(2), Awsm::Value.i32(3)])
   # ```
   class ModuleInstance
     # The store containing all runtime instances
@@ -50,7 +57,12 @@ module Awsm::Runtime
     @jit_func_sigs : Array({Int32, Int32})? = nil
     @jit_table_ready : Bool = false
 
-    # Represents the kind of an export.
+    # Represents the kind of an exported WebAssembly item.
+    #
+    # ```
+    # kind = Awsm::Runtime::ModuleInstance::ExportKind::Function
+    # kind.function? # => true
+    # ```
     enum ExportKind
       Function
       Table
@@ -58,7 +70,15 @@ module Awsm::Runtime
       Global
     end
 
-    # Represents an exported item from the module.
+    # Represents an exported item from an instantiated WebAssembly module.
+    #
+    # ```
+    # export = Awsm::Runtime::ModuleInstance::Export.new(
+    #   Awsm::Runtime::ModuleInstance::ExportKind::Function,
+    #   0_u32
+    # )
+    # export.kind.function? # => true
+    # ```
     struct Export
       # The kind of export (function, table, memory, or global)
       getter kind : ExportKind
@@ -339,7 +359,7 @@ module Awsm::Runtime
     # ## Example
     #
     # ```
-    # result = instance.call("add", [Value.i32(2), Value.i32(3)])
+    # result = instance.call("add", [Awsm::Value.i32(2), Awsm::Value.i32(3)])
     # puts result[0].as_i32 # => 5
     # ```
     def call(name : String, args : Array(Value)) : Array(Value)
@@ -378,7 +398,24 @@ module Awsm::Runtime
       end
     end
 
-    # Zero-allocation typed fast path for calling `(i32, i32) -> i32` exported functions (0 B/op on JIT!)
+    # Zero-allocation typed fast path for calling `(i32, i32) -> i32` exported functions.
+    #
+    # Bypasses `Array(Value)` boxing on JIT-supported targets when gas metering is disabled
+    # and the module uses neither globals nor memory64, falling back transparently to `#call`
+    # otherwise.
+    #
+    # Parameters:
+    # - `name`: Name of the exported `(i32, i32) -> i32` function
+    # - `arg0`: First `Int32` argument
+    # - `arg1`: Second `Int32` argument
+    #
+    # Returns the `Int32` result of the exported function.
+    # Raises `KeyError` if `name` is not exported, or a runtime error/trap if execution fails.
+    #
+    # ```
+    # sum = instance.call_i32("add", 2, 3)
+    # sum # => 5
+    # ```
     def call_i32(name : String, arg0 : Int32, arg1 : Int32) : Int32
       export = @exports[name]?
       raise KeyError.new("Export not found: #{name}") unless export

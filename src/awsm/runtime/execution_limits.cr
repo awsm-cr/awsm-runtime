@@ -1,3 +1,10 @@
+# Core WebAssembly runtime execution, memory, store, and host-interop types.
+#
+# ```
+# store = Awsm::Runtime::Store.new
+# limits = Awsm::Runtime::ExecutionLimits.default
+# executor = Awsm::Runtime::Executor.new(store, limits)
+# ```
 module Awsm::Runtime
   # Configuration for execution limits to prevent DoS attacks and resource exhaustion.
   #
@@ -20,11 +27,11 @@ module Awsm::Runtime
   #
   # ```
   # # Use strict limits for untrusted code
-  # limits = ExecutionLimits.strict
-  # executor = Executor.new(store, limits)
+  # limits = Awsm::Runtime::ExecutionLimits.strict
+  # executor = Awsm::Runtime::Executor.new(store, limits)
   #
   # # Or create custom limits
-  # limits = ExecutionLimits.new(
+  # limits = Awsm::Runtime::ExecutionLimits.new(
   #   max_instructions: 5_000_000_u64,
   #   max_call_depth: 512_u32
   # )
@@ -101,7 +108,7 @@ module Awsm::Runtime
     # Provides reasonable limits that allow most legitimate programs to run
     # while preventing excessive resource consumption:
     # - 100 million instructions
-    # - 1024 call stack frames
+    # - 256 call stack frames
     # - 4GB memory (65536 pages)
     # - 10 million table elements
     #
