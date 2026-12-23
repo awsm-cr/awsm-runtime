@@ -320,7 +320,56 @@ module Awsm::Runtime
           addr64 = base.to_u64 + instr.b.unsafe_as(UInt64)
           raise Error::MemoryAccessOutOfBounds.new(addr64.to_u32!, 8_u32, m.byte_size.to_u32) if addr64 > UInt32::MAX.to_u64
           m.write_i64(addr64.to_u32, val)
+        when .i32_load8_u?
+          m = mem0.not_nil!
+          base = stack[sp &- 1].to_u32!
+          addr64 = base.to_u64 + instr.b.unsafe_as(UInt64)
+          raise Error::MemoryAccessOutOfBounds.new(addr64.to_u32!, 1_u32, m.byte_size.to_u32) if addr64 > UInt32::MAX.to_u64
+          stack[sp &- 1] = m.read_byte(addr64.to_u32).to_u64
+        when .i32_store8?
+          m = mem0.not_nil!
+          sp &-= 2
+          base = stack[sp].to_u32!
+          val = (stack[sp &+ 1].to_u32! & 0xFF_u32).to_u8
+          addr64 = base.to_u64 + instr.b.unsafe_as(UInt64)
+          raise Error::MemoryAccessOutOfBounds.new(addr64.to_u32!, 1_u32, m.byte_size.to_u32) if addr64 > UInt32::MAX.to_u64
+          m.write_byte(addr64.to_u32, val)
 
+          # f64 ops
+        when .f64_add?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) + stack[sp].unsafe_as(Float64)).unsafe_as(UInt64)
+        when .f64_sub?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) - stack[sp].unsafe_as(Float64)).unsafe_as(UInt64)
+        when .f64_mul?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) * stack[sp].unsafe_as(Float64)).unsafe_as(UInt64)
+        when .f64_div?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) / stack[sp].unsafe_as(Float64)).unsafe_as(UInt64)
+        when .f64_eq?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) == stack[sp].unsafe_as(Float64)) ? 1_u64 : 0_u64
+        when .f64_ne?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) != stack[sp].unsafe_as(Float64)) ? 1_u64 : 0_u64
+        when .f64_lt?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) < stack[sp].unsafe_as(Float64)) ? 1_u64 : 0_u64
+        when .f64_gt?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) > stack[sp].unsafe_as(Float64)) ? 1_u64 : 0_u64
+        when .f64_le?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) <= stack[sp].unsafe_as(Float64)) ? 1_u64 : 0_u64
+        when .f64_ge?
+          sp &-= 1
+          stack[sp &- 1] = (stack[sp &- 1].unsafe_as(Float64) >= stack[sp].unsafe_as(Float64)) ? 1_u64 : 0_u64
+        when .f64_convert_i32_s?
+          stack[sp &- 1] = stack[sp &- 1].to_u32!.unsafe_as(Int32).to_f64.unsafe_as(UInt64)
+        when .f64_convert_i32_u?
+          stack[sp &- 1] = stack[sp &- 1].to_u32!.to_f64.unsafe_as(UInt64)
           # Direct call (zero heap allocation!)
         when .call?
           fidx = instr.a
