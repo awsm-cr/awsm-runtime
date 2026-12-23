@@ -75,6 +75,9 @@ module Awsm::Runtime
       property tag_addrs : Array(UInt32)? = nil
       property ast_module : AST::Module? = nil
       property module_func_idx : UInt32? = nil
+      property module_func_sigs : Array({Int32, Int32})? = nil
+      property jit_func_table : Pointer(Pointer(Void)) = Pointer(Pointer(Void)).null
+      property jit_func_table_size : UInt32 = 0_u32
       property jit_call_count : UInt32 = 0_u32
 
       @compiled_bytecode : CompiledFunction? = nil
@@ -92,6 +95,13 @@ module Awsm::Runtime
         @compiled_bytecode
       end
 
+      def reset_jit_cache : Nil
+        @jit_baseline = nil
+        @jit_baseline_attempted = false
+        @jit_optimized = nil
+        @jit_optimized_attempted = false
+      end
+
       # V8-style 2-tier JIT compilation:
       # - Fast startup at `Tier::Baseline`
       # - Automatic re-optimization to `Tier::Optimized` (peephole + fused ops + register allocation)
@@ -102,7 +112,10 @@ module Awsm::Runtime
           unless @jit_optimized_attempted
             @jit_optimized_attempted = true
             if bc = compiled_bytecode
-              @jit_optimized = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Optimized)
+              @jit_optimized = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Optimized, @module_func_sigs)
+              if (jf = @jit_optimized) && (idx = @module_func_idx) && !@jit_func_table.null? && idx < @jit_func_table_size
+                @jit_func_table[idx] = jf.buffer.ptr
+              end
             end
           end
           return @jit_optimized if @jit_optimized
@@ -111,7 +124,10 @@ module Awsm::Runtime
         unless @jit_baseline_attempted
           @jit_baseline_attempted = true
           if bc = compiled_bytecode
-            @jit_baseline = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Baseline)
+            @jit_baseline = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Baseline, @module_func_sigs)
+            if (jf = @jit_baseline) && (idx = @module_func_idx) && !@jit_func_table.null? && idx < @jit_func_table_size
+              @jit_func_table[idx] = jf.buffer.ptr
+            end
           end
         end
         @jit_baseline

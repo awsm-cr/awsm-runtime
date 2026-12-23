@@ -46,6 +46,9 @@ module Awsm::Runtime
     getter limits : ExecutionLimits
 
     @exports : Hash(String, Export)
+    @jit_func_table : Slice(Pointer(Void))? = nil
+    @jit_func_sigs : Array({Int32, Int32})? = nil
+    @jit_table_ready : Bool = false
 
     # Represents the kind of an export.
     enum ExportKind
@@ -351,8 +354,11 @@ module Awsm::Runtime
         func = @store.function(func_idx)
         if func.is_a?(Store::WasmFunction) && func.jit_call_count >= 1_u32
           if args.size == func.type.params.types.size
+            ensure_jit_func_table(func)
             if jit_fn = func.jit_function
-              if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits)
+              ft_ptr = @jit_func_table.try(&.to_unsafe) || Pointer(Pointer(Void)).null
+              ft_size = @jit_func_table.try(&.size.to_u32) || 0_u32
+              if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits, JIT::JitConfig.default, ft_ptr, ft_size)
                 return res
               end
             end
@@ -377,13 +383,16 @@ module Awsm::Runtime
         func = @store.function(func_idx)
         if func.is_a?(Store::WasmFunction) && func.jit_call_count >= 1_u32 &&
            func.type.params.types.size == 2 && func.type.results.types.size == 1
+          ensure_jit_func_table(func)
           if jit_fn = func.jit_function
             mem0 = @memory_addrs.empty? ? nil : @store.memory(@memory_addrs[0])
             unless mem0 && mem0.memory64?
               mem_base = mem0 ? mem0.unsafe_data_ptr : Pointer(UInt8).null
               mem_size = mem0 ? mem0.byte_size : 0_u64
               max_depth = @limits.max_call_depth.try(&.to_i32) || 1024
-              return JIT::Engine.run_i32(jit_fn, arg0, arg1, mem_base, mem_size, max_depth)
+              ft_ptr = @jit_func_table.try(&.to_unsafe) || Pointer(Pointer(Void)).null
+              ft_size = @jit_func_table.try(&.size.to_u32) || 0_u32
+              return JIT::Engine.run_i32(jit_fn, arg0, arg1, mem_base, mem_size, max_depth, JIT::JitConfig.default, ft_ptr, ft_size)
             end
           end
         end
@@ -408,6 +417,74 @@ module Awsm::Runtime
       executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
       executor.tag_addrs = @tag_addrs
       executor.call(store_func_idx, args)
+    end
+
+    # Lazily initializes the module-wide JIT function table for cross-function direct calls
+    # (only triggered if a function actually calls another function in the same module).
+    private def ensure_jit_func_table(entry_func : Store::WasmFunction) : Nil
+      return if @jit_table_ready || @function_addrs.size <= 1
+      bc = entry_func.compiled_bytecode
+      return unless bc
+      self_idx = entry_func.module_func_idx
+      has_cross_call = bc.ops.any? { |op| op.op.call? && op.a != self_idx }
+      return unless has_cross_call
+
+      @jit_table_ready = true
+      count = @function_addrs.size
+      table = Slice(Pointer(Void)).new(count, Pointer(Void).null)
+      sigs = Array({Int32, Int32}).new(count, {-1, -1})
+
+      # Pass 1: collect signatures for all bytecode-compilable WasmFunctions
+      count.times do |idx|
+        f = @store.function(@function_addrs[idx])
+        if f.is_a?(Store::WasmFunction)
+          if fbc = f.compiled_bytecode
+            sigs[idx] = {fbc.param_count, fbc.local_count}
+          end
+        end
+      end
+
+      # Pass 2: attach table/sigs and compile all compilable module functions at Tier::Optimized
+      failed = false
+      count.times do |idx|
+        f = @store.function(@function_addrs[idx])
+        if f.is_a?(Store::WasmFunction) && sigs[idx][0] >= 0
+          f.module_func_sigs = sigs
+          f.jit_func_table = table.to_unsafe
+          f.jit_func_table_size = count.to_u32
+          f.reset_jit_cache
+        end
+      end
+
+      count.times do |idx|
+        f = @store.function(@function_addrs[idx])
+        if f.is_a?(Store::WasmFunction) && sigs[idx][0] >= 0
+          if jf = f.jit_function(JIT::JitConfig.always_optimized)
+            table[idx] = jf.buffer.ptr
+          else
+            sigs[idx] = {-1, -1}
+            failed = true
+          end
+        end
+      end
+
+      # If any callee failed to compile, re-invalidate callers that referenced it so they fall back cleanly
+      if failed
+        count.times do |idx|
+          f = @store.function(@function_addrs[idx])
+          if f.is_a?(Store::WasmFunction) && sigs[idx][0] >= 0
+            if fbc = f.compiled_bytecode
+              if fbc.ops.any? { |op| op.op.call? && op.a < count && sigs[op.a][0] < 0 }
+                f.reset_jit_cache
+                table[idx] = Pointer(Void).null
+              end
+            end
+          end
+        end
+      end
+
+      @jit_func_table = table
+      @jit_func_sigs = sigs
     end
 
     # Gets the store address of an exported function.

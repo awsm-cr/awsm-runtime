@@ -16,6 +16,8 @@ module Awsm::Runtime
       memory_addrs : Array(UInt32)?,
       limits : ExecutionLimits,
       config : JitConfig = JitConfig.default,
+      func_table : Pointer(Pointer(Void)) = Pointer(Pointer(Void)).null,
+      func_table_size : UInt32 = 0_u32,
     ) : Array(Value)?
       mem0 : Memory? = if addrs = memory_addrs
         addrs.empty? ? nil : store.memory(addrs[0])
@@ -28,7 +30,7 @@ module Awsm::Runtime
       mem_size = mem0 ? mem0.byte_size : 0_u64
       max_depth = limits.max_call_depth.try(&.to_i32) || 1024
 
-      run(jit_fn, args, mem_base, mem_size, max_depth, config)
+      run(jit_fn, args, mem_base, mem_size, max_depth, config, func_table, func_table_size)
     end
   end
 

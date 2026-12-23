@@ -180,7 +180,7 @@ module Awsm::Runtime
         if func.jit_call_count >= 1_u32 && JIT::Engine.supported?
           if jit_fn = func.jit_function(@jit_config)
             func.jit_call_count &+= 1_u32
-            if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits, @jit_config)
+            if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits, @jit_config, func.jit_func_table, func.jit_func_table_size)
               return res
             end
           end
