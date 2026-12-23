@@ -18,10 +18,10 @@ module Awsm::Runtime
       config : JitConfig = JitConfig.default,
     ) : Array(Value)?
       mem0 : Memory? = if addrs = memory_addrs
-                         addrs.empty? ? nil : store.memory(addrs[0])
-                       else
-                         nil
-                       end
+        addrs.empty? ? nil : store.memory(addrs[0])
+      else
+        nil
+      end
       return nil if mem0 && mem0.memory64?
 
       mem_base = mem0 ? mem0.unsafe_data_ptr : Pointer(UInt8).null
