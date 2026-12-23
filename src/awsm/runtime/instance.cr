@@ -349,16 +349,17 @@ module Awsm::Runtime
 
       func_idx = @function_addrs[export.index]
 
-      # Fast path: invoke JIT-compiled WasmFunction directly without allocating an Executor!
+      # Fast path: always invoke tiered JIT directly from call 1 (Baseline -> Optimized)!
       if JIT::Engine.supported? && @limits.max_instructions.nil?
         func = @store.function(func_idx)
-        if func.is_a?(Store::WasmFunction) && func.jit_call_count >= 1_u32
+        if func.is_a?(Store::WasmFunction)
           if args.size == func.type.params.types.size
             ensure_jit_func_table(func)
             if jit_fn = func.jit_function
+              func.jit_call_count &+= 1_u32
               ft_ptr = @jit_func_table.try(&.to_unsafe) || Pointer(Pointer(Void)).null
               ft_size = @jit_func_table.try(&.size.to_u32) || 0_u32
-              if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits, JIT::JitConfig.default, ft_ptr, ft_size)
+              if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits, JIT::JitConfig.default, ft_ptr, ft_size, @global_addrs)
                 return res
               end
             end
@@ -381,10 +382,11 @@ module Awsm::Runtime
       func_idx = @function_addrs[export.index]
       if JIT::Engine.supported? && @limits.max_instructions.nil?
         func = @store.function(func_idx)
-        if func.is_a?(Store::WasmFunction) && func.jit_call_count >= 1_u32 &&
+        if func.is_a?(Store::WasmFunction) && @global_addrs.empty? &&
            func.type.params.types.size == 2 && func.type.results.types.size == 1
           ensure_jit_func_table(func)
           if jit_fn = func.jit_function
+            func.jit_call_count &+= 1_u32
             mem0 = @memory_addrs.empty? ? nil : @store.memory(@memory_addrs[0])
             unless mem0 && mem0.memory64?
               mem_base = mem0 ? mem0.unsafe_data_ptr : Pointer(UInt8).null

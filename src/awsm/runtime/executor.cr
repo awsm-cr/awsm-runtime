@@ -172,28 +172,6 @@ module Awsm::Runtime
     # Returns an array of values matching the function's result types.
     # Raises `CallStackLimitExceeded` if the call stack depth limit is exceeded.
     def execute_function(func : Store::WasmFunction, args : Array(Value)) : Array(Value)
-      # Unified V8-style JIT execution (when gas metering is disabled):
-      #   - Starts at `jit_config.initial_tier` (Baseline for fast startup)
-      #   - Automatically re-optimizes hot functions to `Tier::Optimized` (register allocation + fused ops)
-      #   - Falls back cleanly to FlatVM / AST only for unsupported ops (WasmGC / SIMD / EH) or non-JIT archs
-      if @limits.max_instructions.nil? && @call_depth == 0
-        if func.jit_call_count >= 1_u32 && JIT::Engine.supported?
-          if jit_fn = func.jit_function(@jit_config)
-            func.jit_call_count &+= 1_u32
-            if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits, @jit_config, func.jit_func_table, func.jit_func_table_size)
-              return res
-            end
-          end
-        end
-        func.jit_call_count &+= 1_u32
-        if compiled = func.compiled_bytecode
-          if res_and_count = FlatVM.run(compiled, args, @store, @memory_addrs, @function_addrs, @limits)
-            @instruction_count += res_and_count[1]
-            return res_and_count[0]
-          end
-        end
-      end
-
       # Check call depth limit
       if max_depth = @limits.max_call_depth
         if @call_depth >= max_depth
