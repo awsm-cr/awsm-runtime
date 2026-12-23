@@ -1,0 +1,393 @@
+require "logit"
+
+module Awsm::Runtime
+  # Represents an instantiated WebAssembly module.
+  #
+  # A `ModuleInstance` is created by instantiating a parsed WebAssembly module with
+  # a linker that provides imports. The instantiation process:
+  # 1. Adds module types to the store
+  # 2. Resolves and validates imports
+  # 3. Instantiates functions, tables, memories, and globals
+  # 4. Processes exports
+  # 5. Initializes data and element segments
+  # 6. Executes the start function (if present)
+  #
+  # After instantiation, exported functions can be called by name.
+  #
+  # ## Example
+  #
+  # ```
+  # store = Awsm::Runtime::Store.new
+  # linker = Awsm::Runtime::Linker.new
+  #
+  # # Add imports
+  # linker.define("env", "log", host_function)
+  #
+  # # Instantiate module
+  # instance = Awsm::Runtime::ModuleInstance.new(store, module, linker)
+  #
+  # # Call exported function
+  # results = instance.call("add", [Value.i32(2), Value.i32(3)])
+  # ```
+  class ModuleInstance
+    # The store containing all runtime instances
+    getter store : Store
+
+    # The parsed module AST
+    getter module : AST::Module
+
+    # Address arrays mapping module indices to store addresses
+    getter function_addrs : Array(UInt32)
+    getter table_addrs : Array(UInt32)
+    getter memory_addrs : Array(UInt32)
+    getter global_addrs : Array(UInt32)
+
+    # Execution limits for this instance
+    getter limits : ExecutionLimits
+
+    @exports : Hash(String, Export)
+
+    # Represents the kind of an export.
+    enum ExportKind
+      Function
+      Table
+      Memory
+      Global
+    end
+
+    # Represents an exported item from the module.
+    struct Export
+      # The kind of export (function, table, memory, or global)
+      getter kind : ExportKind
+
+      # The index of the exported item in the module's address space
+      getter index : UInt32
+
+      # Creates a new export.
+      #
+      # Parameters:
+      # - `kind`: The kind of export
+      # - `index`: The index of the exported item
+      def initialize(@kind, @index)
+      end
+    end
+
+    # Instantiates a WebAssembly module.
+    #
+    # This constructor performs the complete module instantiation process, including
+    # resolving imports, creating runtime instances, initializing memory and tables,
+    # and executing the start function if present.
+    #
+    # Parameters:
+    # - `store`: The store to add runtime instances to
+    # - `module`: The parsed module AST
+    # - `linker`: The linker providing import resolution
+    # - `limits`: Execution limits for this instance (default: ExecutionLimits.default)
+    #
+    # Raises `ImportError` if required imports are not found or have incorrect types.
+    # Raises `ValidationError` if the module fails validation during instantiation.
+    def initialize(@store : Store, @module : AST::Module, linker : Linker,
+                   @limits : ExecutionLimits = ExecutionLimits.default)
+      @function_addrs = [] of UInt32
+      @table_addrs = [] of UInt32
+      @memory_addrs = [] of UInt32
+      @global_addrs = [] of UInt32
+      @tag_addrs = [] of UInt32
+      @exports = {} of String => Export
+
+      # Add module types to store
+      instantiate_types
+
+      # Instantiate imports
+      instantiate_imports(linker)
+
+      # Instantiate defined functions
+      instantiate_functions
+
+      # Instantiate tables
+      instantiate_tables
+
+      # Instantiate memories
+      instantiate_memories
+
+      # Instantiate globals
+      instantiate_globals
+
+      # Instantiate tags (Wasm 3.0 Exception Handling)
+      instantiate_tags
+
+      # Process exports
+      process_exports
+
+      # Initialize data segments
+      initialize_data
+
+      # Initialize element segments
+      initialize_elements
+
+      # Run start function if present
+      run_start if @module.start
+    end
+
+    private def instantiate_types
+      @module.types.each do |type|
+        @store.add_type(type)
+      end
+    end
+
+    private def instantiate_tags
+      @module.tags.each do |tag_type|
+        func_type = @module.types[tag_type.type_idx]? || Types::FuncType.new(Types::ResultType.empty, Types::ResultType.empty)
+        @tag_addrs << @store.add_tag(TagInstance.new(func_type))
+      end
+    end
+
+    @[Logit::Log]
+    private def instantiate_imports(linker : Linker)
+      @module.imports.each do |import|
+        import_value = linker.get(import.module_name, import.name)
+        unless import_value
+          raise Error::ImportError.new(import.module_name, import.name, "not found in linker")
+        end
+
+        case import.kind
+        when .function?
+          unless import_value.is_a?(Store::FunctionInstance)
+            raise Error::ImportError.new(import.module_name, import.name, "expected function, got #{import_value.class}")
+          end
+          @function_addrs << @store.add_function(import_value)
+        when .table?
+          unless import_value.is_a?(Store::TableInstance)
+            raise Error::ImportError.new(import.module_name, import.name, "expected table, got #{import_value.class}")
+          end
+          @table_addrs << @store.add_table(import_value)
+        when .memory?
+          unless import_value.is_a?(Memory)
+            raise Error::ImportError.new(import.module_name, import.name, "expected memory, got #{import_value.class}")
+          end
+          @memory_addrs << @store.add_memory(import_value)
+        when .global?
+          unless import_value.is_a?(Store::GlobalInstance)
+            raise Error::ImportError.new(import.module_name, import.name, "expected global, got #{import_value.class}")
+          end
+          @global_addrs << @store.add_global(import_value)
+        end
+      end
+    end
+
+    @[Logit::Log]
+    private def instantiate_functions
+      # Build a mapping of defined function indices to export names
+      # (function index in exports is the full index including imports)
+      import_count = @module.imports.count { |imp| imp.kind.function? }
+      func_names = {} of UInt32 => String
+      @module.exports.each do |exp|
+        if exp.kind.function? && exp.index >= import_count
+          local_idx = exp.index - import_count
+          func_names[local_idx.to_u32] = exp.name
+        end
+      end
+
+      @module.functions.each_with_index do |func, idx|
+        type_idx = @module.function_types[idx]
+        func_type = @module.types[type_idx]
+        name = func_names[idx.to_u32]?
+        wasm_func = Store::WasmFunction.new(func_type, func, name)
+        wasm_func.module_func_idx = (import_count + idx).to_u32
+        @function_addrs << @store.add_function(wasm_func)
+      end
+    end
+
+    private def instantiate_tables
+      @module.tables.each do |table_type|
+        table = Store::TableInstance.new(table_type)
+        @table_addrs << @store.add_table(table)
+      end
+    end
+
+    @[Logit::Log]
+    private def instantiate_memories
+      @module.memories.each do |mem_type|
+        memory = Memory.new(mem_type.limits)
+        @memory_addrs << @store.add_memory(memory)
+      end
+    end
+
+    private def instantiate_globals
+      executor = Executor.new(@store)
+      executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
+
+      @module.globals.each do |global|
+        # Evaluate initializer expression
+        executor.operand_stack.clear
+        executor.control_stack.clear
+        executor.execute_function_body(global.init)
+
+        initial_value = executor.operand_stack.pop
+        global_inst = Store::GlobalInstance.new(global.global_type, initial_value)
+        @global_addrs << @store.add_global(global_inst)
+      end
+    end
+
+    private def process_exports
+      @module.exports.each do |exp|
+        kind = case exp.kind
+               when .function? then ExportKind::Function
+               when .table?    then ExportKind::Table
+               when .memory?   then ExportKind::Memory
+               when .global?   then ExportKind::Global
+               else                 raise "Unknown export kind"
+               end
+
+        @exports[exp.name] = Export.new(kind, exp.index)
+      end
+    end
+
+    @[Logit::Log]
+    private def initialize_data
+      # Initialize active data segments
+      # Passive segments are stored for later use with memory.init instruction
+      executor = Executor.new(@store)
+      executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
+
+      @module.data.each do |data|
+        next unless data.mode.active?
+
+        # Get the memory instance
+        mem_idx = data.mem_idx || 0_u32
+        raise Error::ValidationError.new("Data segment memory index out of bounds") if mem_idx >= @memory_addrs.size
+
+        memory = @store.memory(@memory_addrs[mem_idx])
+
+        # Evaluate the offset expression to get the base address
+        offset_expr = data.offset.not_nil!
+        executor.execute_function_body(offset_expr)
+        offset_value = executor.operand_stack.pop
+        offset = offset_value.as_i32.to_u32
+
+        # Write the data to memory
+        memory.write(offset, data.init)
+      end
+    end
+
+    @[Logit::Log]
+    private def initialize_elements
+      # Initialize active element segments
+      # Passive and declarative segments are stored for later use
+      executor = Executor.new(@store)
+      executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
+
+      @module.elements.each do |elem|
+        next unless elem.mode.active?
+
+        # Get the table instance
+        table_idx = elem.table_idx || 0_u32
+        raise Error::ValidationError.new("Element segment table index out of bounds") if table_idx >= @table_addrs.size
+
+        table = @store.table(@table_addrs[table_idx])
+
+        # Evaluate the offset expression to get the base index
+        offset_expr = elem.offset.not_nil!
+        executor.execute_function_body(offset_expr)
+        offset_value = executor.operand_stack.pop
+        offset = offset_value.as_i32.to_u32
+
+        # Evaluate each init expression and store in table
+        elem.init.each_with_index do |init_expr, i|
+          executor.execute_function_body(init_expr)
+          value = executor.operand_stack.pop
+
+          # Get the function index from the value
+          func_idx = case value.kind
+                     when .func_ref?
+                       value.as_func_ref
+                     else
+                       raise Error::TypeMismatch.new("funcref", value.kind.to_s)
+                     end
+
+          # Store in table
+          table.set(offset + i, func_idx)
+        end
+      end
+    end
+
+    private def run_start
+      # Run the start function if present
+      # The start function takes no parameters and returns no values
+      start_idx = @module.start
+      return unless start_idx
+
+      # The start index is in the module's function index space
+      # Call it with no arguments
+      call_by_index(start_idx, [] of Value)
+    end
+
+    # Calls an exported function by name.
+    #
+    # This is the primary method for invoking WebAssembly functions from the host.
+    #
+    # Parameters:
+    # - `name`: The name of the exported function
+    # - `args`: Array of arguments matching the function's parameter types
+    #
+    # Returns an array of values matching the function's result types.
+    # Raises `KeyError` if the export is not found.
+    # Raises an error if the export is not a function.
+    #
+    # ## Example
+    #
+    # ```
+    # result = instance.call("add", [Value.i32(2), Value.i32(3)])
+    # puts result[0].as_i32 # => 5
+    # ```
+    def call(name : String, args : Array(Value)) : Array(Value)
+      export = @exports[name]?
+      raise KeyError.new("Export not found: #{name}") unless export
+      raise "Export is not a function: #{name}" unless export.kind.function?
+
+      func_idx = @function_addrs[export.index]
+      executor = Executor.new(@store, @limits)
+      # Ensure the executor uses this instance's address spaces (especially memory 0)
+      # when multiple ModuleInstances share the same Store (as in the conformance runner).
+      #
+      # Also pass the current module so block type indices (multi-value blocks/ifs/loops)
+      # can resolve against this module's type section.
+      executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
+      executor.tag_addrs = @tag_addrs
+      executor.call(func_idx, args)
+    end
+
+    # Calls a function by its module function index.
+    #
+    # This is used internally for calling the start function.
+    #
+    # Parameters:
+    # - `module_func_idx`: The function index in the module's function index space
+    # - `args`: Array of arguments
+    #
+    # Returns the function's results.
+    private def call_by_index(module_func_idx : UInt32, args : Array(Value)) : Array(Value)
+      raise "Function index out of bounds" if module_func_idx >= @function_addrs.size
+      store_func_idx = @function_addrs[module_func_idx]
+      executor = Executor.new(@store, @limits)
+      executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
+      executor.tag_addrs = @tag_addrs
+      executor.call(store_func_idx, args)
+    end
+
+    # Gets the store address of an exported function.
+    #
+    # Parameters:
+    # - `name`: The name of the exported function
+    #
+    # Returns the function's index in the store.
+    # Raises an error if the export is not found or is not a function.
+    def function_addr(name : String) : UInt32
+      export = @exports[name]?
+      raise "Export not found: #{name}" unless export
+      raise "Export is not a function: #{name}" unless export.kind.function?
+
+      @function_addrs[export.index]
+    end
+  end
+end
