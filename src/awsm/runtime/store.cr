@@ -114,14 +114,14 @@ module Awsm::Runtime
       # - Fast startup at `Tier::Baseline`
       # - Automatic re-optimization to `Tier::Optimized` (peephole + fused ops + register allocation)
       #   once `jit_call_count >= config.reopt_threshold`
-      def jit_function(config : JIT::JitConfig = JIT::JitConfig.default, gas_metering : Bool = false) : JIT::CompiledJitFunction?
+      def jit_function(config : JIT::JitConfig = JIT::JitConfig.default, gas_metering : Bool = false, memory64 : Bool = false) : JIT::CompiledJitFunction?
         want_optimized = config.initial_tier.optimized? || @jit_call_count >= config.reopt_threshold
         if gas_metering
           if want_optimized
             unless @jit_gas_optimized_attempted
               @jit_gas_optimized_attempted = true
               if bc = compiled_bytecode
-                @jit_gas_optimized = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Optimized, @module_func_sigs, true)
+                @jit_gas_optimized = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Optimized, @module_func_sigs, true, memory64)
               end
             end
             return @jit_gas_optimized if @jit_gas_optimized
@@ -129,7 +129,7 @@ module Awsm::Runtime
           unless @jit_gas_baseline_attempted
             @jit_gas_baseline_attempted = true
             if bc = compiled_bytecode
-              @jit_gas_baseline = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Baseline, @module_func_sigs, true)
+              @jit_gas_baseline = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Baseline, @module_func_sigs, true, memory64)
             end
           end
           return @jit_gas_baseline
@@ -139,7 +139,7 @@ module Awsm::Runtime
           unless @jit_optimized_attempted
             @jit_optimized_attempted = true
             if bc = compiled_bytecode
-              @jit_optimized = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Optimized, @module_func_sigs, false)
+              @jit_optimized = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Optimized, @module_func_sigs, false, memory64)
               if (jf = @jit_optimized) && (idx = @module_func_idx) && !@jit_func_table.null? && idx < @jit_func_table_size
                 @jit_func_table[idx] = jf.buffer.ptr
               end
@@ -151,7 +151,7 @@ module Awsm::Runtime
         unless @jit_baseline_attempted
           @jit_baseline_attempted = true
           if bc = compiled_bytecode
-            @jit_baseline = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Baseline, @module_func_sigs, false)
+            @jit_baseline = JIT::Engine.compile(bc, @module_func_idx, JIT::Tier::Baseline, @module_func_sigs, false, memory64)
             if (jf = @jit_baseline) && (idx = @module_func_idx) && !@jit_func_table.null? && idx < @jit_func_table_size
               @jit_func_table[idx] = jf.buffer.ptr
             end

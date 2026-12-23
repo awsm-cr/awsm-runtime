@@ -9,15 +9,19 @@ module Awsm::Runtime
 
   module JIT::Engine
     # Per-call state passed via `JitContext#helper_data` when a JIT function invokes
-    # `FlatOpKind::RuntimeHelper` for store/host/bulk-memory/table/unary-FP ops.
+    # `FlatOpKind::RuntimeHelper`, `TryPush`/`TryPop`, or `HostFunction` calls.
     class RuntimeHelperState
       getter store : Store
       getter memory_addrs : Array(UInt32)?
       getter table_addrs : Array(UInt32)?
       getter function_addrs : Array(UInt32)?
+      getter tag_addrs : Array(UInt32)?
       getter limits : ExecutionLimits
       getter helper_ops : Array(AST::Instruction)
+      getter try_tables : Array(Array(TryCatchEntry))
       getter current_module : AST::Module?
+      getter value_arena : Array(Value)
+      getter try_stack : Array(Int32)
       property pending_error : Exception? = nil
 
       def initialize(
@@ -25,14 +29,42 @@ module Awsm::Runtime
         @memory_addrs : Array(UInt32)?,
         @table_addrs : Array(UInt32)?,
         @function_addrs : Array(UInt32)?,
+        @tag_addrs : Array(UInt32)?,
         @limits : ExecutionLimits,
         @helper_ops : Array(AST::Instruction),
+        @try_tables : Array(Array(TryCatchEntry)) = [] of Array(TryCatchEntry),
         @current_module : AST::Module? = nil,
       )
+        @value_arena = [] of Value
+        @try_stack = [] of Int32
+      end
+
+      def box_value(v : Value) : UInt64
+        case v.kind
+        when .i32? then v.as_i32.unsafe_as(UInt32).to_u64
+        when .i64? then v.as_i64.unsafe_as(UInt64)
+        when .f32? then v.as_f32.unsafe_as(UInt32).to_u64
+        when .f64? then v.as_f64.unsafe_as(UInt64)
+        else
+          idx = @value_arena.size
+          @value_arena << v
+          idx.to_u64
+        end
+      end
+
+      def unbox_value(raw : UInt64, type : Types::ValueType) : Value
+        case type
+        when .i32? then Value.i32((raw & 0xFFFF_FFFF_u64).to_u32.unsafe_as(Int32))
+        when .i64? then Value.i64(raw.unsafe_as(Int64))
+        when .f32? then Value.f32((raw & 0xFFFF_FFFF_u64).to_u32.unsafe_as(Float32))
+        when .f64? then Value.f64(raw.unsafe_as(Float64))
+        else
+          @value_arena[raw.to_i32]
+        end
       end
     end
 
-    # C-ABI trampoline called directly from AArch64/x86_64 JIT machine code for `RuntimeHelper`.
+    # C-ABI trampoline called directly from AArch64/x86_64 JIT machine code.
     JIT_HELPER_TRAMPOLINE = ->(ctx : Pointer(JitContext), op_idx : UInt32) : Nil {
       state_ptr = ctx.value.helper_data
       if state_ptr.null?
@@ -40,9 +72,18 @@ module Awsm::Runtime
         return
       end
       state = Box(RuntimeHelperState).unbox(state_ptr)
-      instr = state.helper_ops[op_idx]
       begin
-        execute_runtime_helper(ctx, state, instr)
+        if (op_idx & HELPER_TAG_HOST_CALL) != 0
+          fidx = op_idx & 0x7FFF_FFFF_u32
+          execute_host_or_external_call(ctx, state, fidx)
+        elsif op_idx == HELPER_TAG_TRY_POP
+          state.try_stack.pop?
+        elsif (op_idx & HELPER_TAG_TRY_PUSH) != 0
+          state.try_stack << (op_idx & 0x3FFF_FFFF_u32).to_i32
+        else
+          instr = state.helper_ops[op_idx]
+          execute_runtime_helper(ctx, state, instr)
+        end
       rescue ex : Exception
         state.pending_error = ex
         ctx.value.trap_code = TrapCode::RuntimeHelperTrap.value
@@ -60,6 +101,60 @@ module Awsm::Runtime
       sp = ctx.value.stack_ptr
       sp.value = v
       ctx.value.stack_ptr = sp + 1
+    end
+
+    private def self.invoke_function_from_jit(ctx : Pointer(JitContext), state : RuntimeHelperState, callee : Store::FunctionInstance) : Nil
+      ptypes = callee.type.params.types
+      args = Array(Value).new(ptypes.size)
+      (ptypes.size - 1).downto(0) do |i|
+        args << state.unbox_value(pop_u64(ctx), ptypes[i])
+      end
+      args.reverse!
+
+      results = case callee
+                when Store::HostFunction
+                  callee.invoke(args)
+                when Store::WasmFunction
+                  if ctx.value.call_depth >= ctx.value.max_call_depth
+                    raise Error::CallStackLimitExceeded.new(ctx.value.max_call_depth.to_u32)
+                  end
+                  mem0 = if addrs = state.memory_addrs
+                           addrs.empty? ? nil : state.store.memory(addrs[0])
+                         else
+                           nil
+                         end
+                  mem64 = mem0 ? mem0.memory64? : false
+                  gas_metering = !state.limits.max_instructions.nil?
+                  jf = callee.jit_function(JitConfig.default, gas_metering, mem64)
+                  raise Error::RuntimeError.new("JIT compilation failed for callee") unless jf
+                  callee.jit_call_count &+= 1_u32
+                  bc = callee.compiled_bytecode
+                  run(
+                    jf, args, state.store, state.memory_addrs, state.limits, JitConfig.default,
+                    callee.jit_func_table, callee.jit_func_table_size, nil,
+                    Pointer(UInt64).null, bc.try(&.helper_ops),
+                    state.table_addrs, state.function_addrs, state.current_module,
+                    state.tag_addrs, bc.try(&.try_tables), ctx.value.call_depth
+                  ).not_nil!
+                else
+                  raise Error::RuntimeError.new("Unknown function type: #{callee.class}")
+                end
+
+      results.each do |res|
+        push_u64(ctx, state.box_value(res))
+      end
+      # Refresh mem0 pointer/size in case callee grew memory
+      if (addrs = state.memory_addrs) && !addrs.empty?
+        m0 = state.store.memory(addrs[0])
+        ctx.value.mem_base = m0.unsafe_data_ptr
+        ctx.value.mem_size = m0.byte_size
+      end
+    end
+
+    private def self.execute_host_or_external_call(ctx : Pointer(JitContext), state : RuntimeHelperState, fidx : UInt32) : Nil
+      faddr = state.function_addrs ? state.function_addrs.not_nil![fidx] : fidx
+      callee = state.store.function(faddr)
+      invoke_function_from_jit(ctx, state, callee)
     end
 
     private def self.execute_runtime_helper(ctx : Pointer(JitContext), state : RuntimeHelperState, instr : AST::Instruction) : Nil
@@ -84,6 +179,29 @@ module Awsm::Runtime
           end
           push_u64(ctx, old_size.unsafe_as(UInt32).to_u64)
         end
+      when AST::MemoryInstruction
+        # Non-zero memory index (multi-memory)
+        addrs = state.memory_addrs
+        mem = state.store.memory(addrs ? addrs[instr.memarg.mem_idx] : instr.memarg.mem_idx)
+        off = instr.memarg.offset
+        case instr.opcode
+        when .i32_load?
+          base = mem.memory64? ? pop_u64(ctx) : pop_u64(ctx).to_u32!.to_u64
+          push_u64(ctx, mem.read_i32((base + off).to_u32).unsafe_as(UInt32).to_u64)
+        when .i32_store?
+          val = pop_u64(ctx).to_u32!.unsafe_as(Int32)
+          base = mem.memory64? ? pop_u64(ctx) : pop_u64(ctx).to_u32!.to_u64
+          mem.write_i32((base + off).to_u32, val)
+        when .i64_load?
+          base = mem.memory64? ? pop_u64(ctx) : pop_u64(ctx).to_u32!.to_u64
+          push_u64(ctx, mem.read_i64((base + off).to_u32).unsafe_as(UInt64))
+        when .i64_store?
+          val = pop_u64(ctx).unsafe_as(Int64)
+          base = mem.memory64? ? pop_u64(ctx) : pop_u64(ctx).to_u32!.to_u64
+          mem.write_i64((base + off).to_u32, val)
+        else
+          raise Error::RuntimeError.new("Unsupported multi-memory opcode: #{instr.opcode}")
+        end
       when AST::MemoryCopyInstruction
         n = pop_u64(ctx).to_u32!
         src = pop_u64(ctx).to_u32!
@@ -105,8 +223,191 @@ module Awsm::Runtime
           raise Error::MemoryAccessOutOfBounds.new(dst, n, mem.byte_size.to_u32)
         end
         Slice.new(mem.unsafe_data_ptr + dst, n).fill(val) if n > 0
+      when AST::RefFuncInstruction
+        push_u64(ctx, state.box_value(Value.func_ref(instr.func_idx)))
+      when AST::RefNullInstruction
+        val = case instr.ref_type
+              when .func_ref?   then Value.func_ref(nil)
+              when .extern_ref? then Value.extern_ref(nil)
+              else                   Value.func_ref(nil)
+              end
+        push_u64(ctx, state.box_value(val))
+      when AST::CallRefInstruction
+        ref_val = state.value_arena[pop_u64(ctx).to_i32]
+        fidx = ref_val.as_func_ref
+        raise Error::Trap.new("null function reference") unless fidx
+        faddr = state.function_addrs ? state.function_addrs.not_nil![fidx] : fidx
+        invoke_function_from_jit(ctx, state, state.store.function(faddr))
+      when AST::CallIndirectInstruction
+        elem_idx = pop_u64(ctx).to_u32!
+        taddrs = state.table_addrs
+        table = state.store.table(taddrs ? taddrs[instr.table_idx] : instr.table_idx)
+        raise Error::UndefinedElement.new(elem_idx) if elem_idx >= table.size
+        fidx = table.get(elem_idx)
+        raise Error::UninitializedElement.new(elem_idx) unless fidx
+        faddr = state.function_addrs ? state.function_addrs.not_nil![fidx] : fidx
+        callee = state.store.function(faddr)
+        if mod = state.current_module
+          expected_type = mod.types[instr.type_idx]
+          unless callee.type == expected_type
+            raise Error::IndirectCallTypeMismatch.new
+          end
+        end
+        invoke_function_from_jit(ctx, state, callee)
+      when AST::ThrowInstruction
+        tag_addr = state.tag_addrs ? state.tag_addrs.not_nil![instr.tag_idx] : instr.tag_idx
+        tag = state.store.tag(tag_addr)
+        ptypes = tag.type.params.types
+        payload = Array(Value).new(ptypes.size)
+        (ptypes.size - 1).downto(0) { |i| payload << state.unbox_value(pop_u64(ctx), ptypes[i]) }
+        payload.reverse!
+
+        # Search active try_table catch handlers from innermost to outermost
+        matched_target : Int32? = nil
+        matched_kind : UInt8 = 0_u8
+        while !state.try_stack.empty?
+          tidx = state.try_stack.pop
+          state.try_tables[tidx].each do |clause|
+            if clause.kind == 2_u8 || clause.kind == 3_u8 || clause.tag_idx == instr.tag_idx
+              matched_target = clause.target_pc
+              matched_kind = clause.kind
+              break
+            end
+          end
+          break if matched_target
+        end
+
+        if target_pc = matched_target
+          if matched_kind == 0_u8 || matched_kind == 1_u8
+            payload.each { |v| push_u64(ctx, state.box_value(v)) }
+          end
+          if matched_kind == 1_u8 || matched_kind == 3_u8
+            exn_addr = state.store.add_exn(ExnInstance.new(tag_addr, payload))
+            push_u64(ctx, state.box_value(Value.exn_ref(exn_addr)))
+          end
+          ctx.value.catch_target_pc = target_pc
+        else
+          exn_addr = state.store.add_exn(ExnInstance.new(tag_addr, payload))
+          raise WasmThrownException.new(exn_addr)
+        end
+      when AST::GcTypeInstruction
+        mod = state.current_module.not_nil!
+        sub_type = mod.sub_types[instr.type_idx]
+        case instr.gc_opcode
+        when .struct_new?
+          st = sub_type.composite.as(Types::StructType)
+          fields = Array(Value).new(st.fields.size)
+          (st.fields.size - 1).downto(0) { |i| fields << state.unbox_value(pop_u64(ctx), storage_to_value_type(st.fields[i].storage_type)) }
+          fields.reverse!
+          addr = state.store.add_struct(GcStructInstance.new(instr.type_idx, fields))
+          push_u64(ctx, state.box_value(Value.struct_ref(addr)))
+        when .array_get?
+          idx = pop_u64(ctx).to_u32!
+          arr_ref = state.value_arena[pop_u64(ctx).to_i32]
+          addr = arr_ref.as_array_ref || raise Error::Trap.new("null array reference")
+          val = state.store.gc_array(addr).elements[idx]
+          push_u64(ctx, state.box_value(val))
+        else
+          raise Error::RuntimeError.new("Unsupported GC type opcode: #{instr.gc_opcode}")
+        end
+      when AST::GcStructFieldInstruction
+        ref_val = state.value_arena[pop_u64(ctx).to_i32]
+        addr = ref_val.as_struct_ref || raise Error::Trap.new("null struct reference")
+        val = state.store.gc_struct(addr).fields[instr.field_idx]
+        push_u64(ctx, state.box_value(val))
+      when AST::GcArrayNewFixedInstruction
+        mod = state.current_module.not_nil!
+        arr_t = mod.sub_types[instr.type_idx].composite.as(Types::ArrayType)
+        elem_vt = storage_to_value_type(arr_t.element.storage_type)
+        elems = Array(Value).new(instr.count.to_i32)
+        instr.count.times { elems << state.unbox_value(pop_u64(ctx), elem_vt) }
+        elems.reverse!
+        addr = state.store.add_array(GcArrayInstance.new(instr.type_idx, elems))
+        push_u64(ctx, state.box_value(Value.array_ref(addr)))
+      when AST::GcRefCastInstruction
+        ref_val = state.value_arena[pop_u64(ctx).to_i32]
+        mod = state.current_module.not_nil!
+        actual_idx : UInt32? = case ref_val.kind
+        when .struct_ref? then ref_val.as_struct_ref.try { |a| state.store.gc_struct(a).type_idx }
+        when .array_ref?  then ref_val.as_array_ref.try { |a| state.store.gc_array(a).type_idx }
+        else                   nil
+        end
+        matched = if aidx = actual_idx
+                    if instr.heap_type.concrete?
+                      target_idx = instr.heap_type.type_index.not_nil!
+                      is_subtype?(mod, aidx, target_idx)
+                    else
+                      true
+                    end
+                  else
+                    instr.nullable?
+                  end
+        case instr.gc_opcode
+        when .ref_test?
+          push_u64(ctx, matched ? 1_u64 : 0_u64)
+        when .ref_cast?
+          raise Error::Trap.new("cast failure") unless matched
+          push_u64(ctx, state.box_value(ref_val))
+        end
+      when AST::GcSimpleInstruction
+        case instr.gc_opcode
+        when .array_len?
+          ref_val = state.value_arena[pop_u64(ctx).to_i32]
+          addr = ref_val.as_array_ref || raise Error::Trap.new("null array reference")
+          push_u64(ctx, state.store.gc_array(addr).elements.size.to_u64)
+        when .ref_i31?
+          v = pop_u64(ctx).to_u32!.unsafe_as(Int32)
+          push_u64(ctx, state.box_value(Value.i31_ref(v)))
+        when .i31_get_s?
+          ref_val = state.value_arena[pop_u64(ctx).to_i32]
+          signed = ref_val.as_i31_s || raise Error::Trap.new("null i31 reference")
+          push_u64(ctx, signed.unsafe_as(UInt32).to_u64)
+        when .i31_get_u?
+          ref_val = state.value_arena[pop_u64(ctx).to_i32]
+          unsigned = ref_val.as_i31_u || raise Error::Trap.new("null i31 reference")
+          push_u64(ctx, unsigned.to_u64)
+        else
+          raise Error::RuntimeError.new("Unsupported GC simple opcode: #{instr.gc_opcode}")
+        end
+      when AST::SimdInstruction
+        case instr.simd_opcode
+        when .i32x4_splat?
+          v = pop_u64(ctx).to_u32!.to_u64
+          pair = v | (v << 32)
+          push_u64(ctx, state.box_value(Value.v128(V128.new(pair, pair))))
+        when .i32x4_add?
+          b = state.value_arena[pop_u64(ctx).to_i32].as_v128
+          a = state.value_arena[pop_u64(ctx).to_i32].as_v128
+          l0 = ((a.lo & 0xFFFF_FFFF_u64) &+ (b.lo & 0xFFFF_FFFF_u64)) & 0xFFFF_FFFF_u64
+          l1 = (((a.lo >> 32) &+ (b.lo >> 32)) & 0xFFFF_FFFF_u64) << 32
+          h0 = ((a.hi & 0xFFFF_FFFF_u64) &+ (b.hi & 0xFFFF_FFFF_u64)) & 0xFFFF_FFFF_u64
+          h1 = (((a.hi >> 32) &+ (b.hi >> 32)) & 0xFFFF_FFFF_u64) << 32
+          push_u64(ctx, state.box_value(Value.v128(V128.new(l0 | l1, h0 | h1))))
+        else
+          raise Error::RuntimeError.new("Unsupported SIMD opcode: #{instr.simd_opcode}")
+        end
+      when AST::SimdLaneInstruction
+        case instr.simd_opcode
+        when .i32x4_extract_lane?
+          v = state.value_arena[pop_u64(ctx).to_i32].as_v128
+          lane = instr.lane
+          raw = case lane
+                when 0 then (v.lo & 0xFFFF_FFFF_u64)
+                when 1 then (v.lo >> 32) & 0xFFFF_FFFF_u64
+                when 2 then (v.hi & 0xFFFF_FFFF_u64)
+                else        (v.hi >> 32) & 0xFFFF_FFFF_u64
+                end
+          push_u64(ctx, raw)
+        else
+          raise Error::RuntimeError.new("Unsupported SIMD lane opcode: #{instr.simd_opcode}")
+        end
       when AST::SimpleInstruction
         case instr.opcode
+        when .ref_as_non_null?
+          raw = pop_u64(ctx)
+          ref_val = state.value_arena[raw.to_i32]
+          raise Error::Trap.new("null reference") if ref_val.is_null_ref?
+          push_u64(ctx, raw)
         when .i32_popcnt?
           push_u64(ctx, pop_u64(ctx).to_u32!.popcount.to_u64)
         when .i64_popcnt?
@@ -203,9 +504,22 @@ module Awsm::Runtime
       end
     end
 
+    private def self.storage_to_value_type(st : Types::StorageType) : Types::ValueType
+      case st
+      when Types::ValueType  then st
+      when Types::PackedType then Types::ValueType::I32
+      else                        Types::ValueType::AnyRef
+      end
+    end
+
+    private def self.is_subtype?(mod : AST::Module, actual : UInt32, target : UInt32) : Bool
+      return true if actual == target
+      sub = mod.sub_types[actual]?
+      return false unless sub
+      sub.super_types.any? { |sup| is_subtype?(mod, sup, target) }
+    end
+
     # Store-aware convenience overload used by `awsm-runtime`.
-    # Syncs scalar module globals (`i32`/`i64`/`f32`/`f64`), threads native JIT gas metering,
-    # and wires the RuntimeHelper trampoline for store/host/bulk-memory/FP-unary ops.
     def self.run(
       jit_fn : CompiledJitFunction,
       args : Array(Value),
@@ -221,30 +535,29 @@ module Awsm::Runtime
       table_addrs : Array(UInt32)? = nil,
       function_addrs : Array(UInt32)? = nil,
       current_module : AST::Module? = nil,
+      tag_addrs : Array(UInt32)? = nil,
+      try_tables : Array(Array(TryCatchEntry))? = nil,
+      initial_call_depth : Int32 = 0,
     ) : Array(Value)?
       mem0 : Memory? = if addrs = memory_addrs
         addrs.empty? ? nil : store.memory(addrs[0])
       else
         nil
       end
-      return nil if mem0 && mem0.memory64?
 
       mem_base = mem0 ? mem0.unsafe_data_ptr : Pointer(UInt8).null
       mem_size = mem0 ? mem0.byte_size : 0_u64
       max_depth = limits.max_call_depth.try(&.to_i32) || 1024
       gas_limit = limits.max_instructions || UInt64::MAX
 
-      helper_state : RuntimeHelperState? = nil
-      helper_fn = Pointer(Void).null
-      helper_data = Pointer(Void).null
-      if hops = helper_ops
-        unless hops.empty?
-          hs = RuntimeHelperState.new(store, memory_addrs, table_addrs, function_addrs, limits, hops, current_module)
-          helper_state = hs
-          helper_fn = JIT_HELPER_TRAMPOLINE.pointer
-          helper_data = Box.box(hs)
-        end
-      end
+      hs = RuntimeHelperState.new(
+        store, memory_addrs, table_addrs, function_addrs, tag_addrs, limits,
+        helper_ops || [] of AST::Instruction,
+        try_tables || [] of Array(TryCatchEntry),
+        current_module
+      )
+      helper_fn = JIT_HELPER_TRAMPOLINE.pointer
+      helper_data = Box.box(hs)
 
       g_addrs = global_addrs
       begin
@@ -254,7 +567,7 @@ module Awsm::Runtime
             gbuf = uninitialized StaticArray(UInt64, 32)
             sync_globals_in(store, g_addrs, gbuf.to_unsafe, gcount)
             begin
-              return run(jit_fn, args, mem_base, mem_size, max_depth, config, func_table, func_table_size, gbuf.to_unsafe, gcount.to_u32, gas_limit, gas_used_out, helper_fn, helper_data)
+              return run(jit_fn, args, mem_base, mem_size, max_depth, config, func_table, func_table_size, gbuf.to_unsafe, gcount.to_u32, gas_limit, gas_used_out, helper_fn, helper_data, initial_call_depth)
             ensure
               sync_globals_out(store, g_addrs, gbuf.to_unsafe, gcount)
             end
@@ -262,16 +575,16 @@ module Awsm::Runtime
             gbuf_slice = Slice(UInt64).new(gcount, 0_u64)
             sync_globals_in(store, g_addrs, gbuf_slice.to_unsafe, gcount)
             begin
-              return run(jit_fn, args, mem_base, mem_size, max_depth, config, func_table, func_table_size, gbuf_slice.to_unsafe, gcount.to_u32, gas_limit, gas_used_out, helper_fn, helper_data)
+              return run(jit_fn, args, mem_base, mem_size, max_depth, config, func_table, func_table_size, gbuf_slice.to_unsafe, gcount.to_u32, gas_limit, gas_used_out, helper_fn, helper_data, initial_call_depth)
             ensure
               sync_globals_out(store, g_addrs, gbuf_slice.to_unsafe, gcount)
             end
           end
         end
 
-        run(jit_fn, args, mem_base, mem_size, max_depth, config, func_table, func_table_size, Pointer(UInt64).null, 0_u32, gas_limit, gas_used_out, helper_fn, helper_data)
+        run(jit_fn, args, mem_base, mem_size, max_depth, config, func_table, func_table_size, Pointer(UInt64).null, 0_u32, gas_limit, gas_used_out, helper_fn, helper_data, initial_call_depth)
       rescue ex : Error::RuntimeError
-        if (hs = helper_state) && (err = hs.pending_error)
+        if err = hs.pending_error
           raise err
         end
         raise ex

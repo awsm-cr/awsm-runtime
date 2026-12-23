@@ -172,125 +172,29 @@ module Awsm::Runtime
     # Returns an array of values matching the function's result types.
     # Raises `CallStackLimitExceeded` if the call stack depth limit is exceeded.
     def execute_function(func : Store::WasmFunction, args : Array(Value)) : Array(Value)
-      # Always run tiered JIT natively (with JIT gas metering & exact instruction counting)!
-      if @call_depth == 0 && JIT::Engine.supported?
-        if jit_fn = func.jit_function(@jit_config, gas_metering: true)
-          func.jit_call_count &+= 1_u32
-          hops = func.compiled_bytecode.try(&.helper_ops)
-          gas_used = @instruction_count
-          begin
-            if res = JIT::Engine.run(
-                 jit_fn, args, @store, @memory_addrs, @limits, @jit_config,
-                 func.jit_func_table, func.jit_func_table_size, nil,
-                 pointerof(gas_used), hops, @table_addrs, @function_addrs, @current_module
-               )
-              @instruction_count = gas_used
-              return res
-            end
-          ensure
-            @instruction_count = gas_used
-          end
-        end
-      end
-
-      # Check call depth limit
-      if max_depth = @limits.max_call_depth
-        if @call_depth >= max_depth
-          raise Error::CallStackLimitExceeded.new(max_depth)
-        end
-      end
-
-      # Increment call depth
-      @call_depth += 1
-
+      # 100% JIT-only execution (with JIT gas metering & exact instruction counting)!
+      mem64 = if addrs = @memory_addrs
+                !addrs.empty? && @store.memory(addrs[0]).memory64?
+              else
+                false
+              end
+      jit_fn = func.jit_function(@jit_config, gas_metering: true, memory64: mem64)
+      raise Error::RuntimeError.new("JIT compilation failed for function") unless jit_fn
+      func.jit_call_count &+= 1_u32
+      bc = func.compiled_bytecode
+      gas_used = @instruction_count
       begin
-        current_func = func
-        current_args = args
-
-        # Tail-call trampoline loop: return_call / return_call_indirect / return_call_ref
-        # replace current_func and current_args in O(1) stack space without growing call depth!
-        loop do
-          # Initialize locals with parameters and local variables
-          @locals = current_args.dup
-
-          # Add local variables (initialized to zero)
-          current_func.locals[current_args.size..].each do |local_type|
-            @locals << default_value(local_type)
-          end
-
-          # Push function frame
-          @control_stack.push(ControlFrame.new(
-            kind: ControlFrame::Kind::Function,
-            arity: current_func.type.results.types.size,
-            stack_height: @operand_stack.size,
-            continuation: current_func.code.body.size
-          ))
-          # Execute function body
-          @pc = 0
-          execute_block(current_func.code.body)
-
-          # Pop function frame
-          frame = @control_stack.pop
-
-          # Check if a tail call was triggered
-          if tc = @tail_call
-            @tail_call = nil
-            @branch_depth = nil
-            # Unwind any leftover operands from the current frame
-            while @operand_stack.size > frame.stack_height
-              @operand_stack.pop
-            end
-            next_func = @store.function(tc.func_addr)
-            case next_func
-            when Store::WasmFunction
-              if mems = next_func.memory_addrs
-                @memory_addrs = mems
-              end
-              if tbls = next_func.table_addrs
-                @table_addrs = tbls
-              end
-              if fns = next_func.function_addrs
-                @function_addrs = fns
-              end
-              if mod = next_func.ast_module
-                @current_module = mod
-              end
-              current_func = next_func
-              current_args = tc.args
-              next
-            when Store::HostFunction
-              return next_func.invoke(tc.args)
-            else
-              raise "Unknown function type"
-            end
-          end
-
-          # Check if function returned via branch
-          if bd = @branch_depth
-            if bd == 0
-              # Branch targeted this function - results are already on stack
-              @branch_depth = nil
-            else
-              # Branch should have been handled by now
-              raise "Unexpected branch depth after function execution"
-            end
-          end
-
-          results = [] of Value
-
-          required_size = frame.stack_height + frame.arity
-          if @operand_stack.size < required_size
-            raise Error::StackUnderflow.new
-          end
-
-          frame.arity.times do
-            results.unshift(@operand_stack.pop)
-          end
-
-          return results
-        end
+        res = JIT::Engine.run(
+          jit_fn, args, @store, @memory_addrs, @limits, @jit_config,
+          func.jit_func_table, func.jit_func_table_size, nil,
+          pointerof(gas_used), bc.try(&.helper_ops),
+          @table_addrs, @function_addrs, @current_module,
+          @tag_addrs, bc.try(&.try_tables)
+        ).not_nil!
+        @instruction_count = gas_used
+        return res
       ensure
-        @call_depth -= 1
+        @instruction_count = gas_used
       end
     end
 
