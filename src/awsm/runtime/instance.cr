@@ -142,8 +142,8 @@ module Awsm::Runtime
       end
     end
 
-    @[Logit::Log]
     private def instantiate_imports(linker : Linker)
+      return if @module.imports.empty?
       @module.imports.each do |import|
         import_value = linker.get(import.module_name, import.name)
         unless import_value
@@ -175,7 +175,6 @@ module Awsm::Runtime
       end
     end
 
-    @[Logit::Log]
     private def instantiate_functions
       # Build a mapping of defined function indices to export names
       # (function index in exports is the full index including imports)
@@ -205,7 +204,6 @@ module Awsm::Runtime
       end
     end
 
-    @[Logit::Log]
     private def instantiate_memories
       @module.memories.each do |mem_type|
         memory = Memory.new(mem_type.limits)
@@ -214,6 +212,7 @@ module Awsm::Runtime
     end
 
     private def instantiate_globals
+      return if @module.globals.empty?
       executor = Executor.new(@store)
       executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
 
@@ -243,8 +242,8 @@ module Awsm::Runtime
       end
     end
 
-    @[Logit::Log]
     private def initialize_data
+      return unless @module.data.any?(&.mode.active?)
       # Initialize active data segments
       # Passive segments are stored for later use with memory.init instruction
       executor = Executor.new(@store)
@@ -270,8 +269,8 @@ module Awsm::Runtime
       end
     end
 
-    @[Logit::Log]
     private def initialize_elements
+      return unless @module.elements.any?(&.mode.active?)
       # Initialize active element segments
       # Passive and declarative segments are stored for later use
       executor = Executor.new(@store)
@@ -346,12 +345,22 @@ module Awsm::Runtime
       raise "Export is not a function: #{name}" unless export.kind.function?
 
       func_idx = @function_addrs[export.index]
+
+      # Fast path: invoke JIT-compiled WasmFunction directly without allocating an Executor!
+      if JIT::Engine.supported? && @limits.max_instructions.nil?
+        func = @store.function(func_idx)
+        if func.is_a?(Store::WasmFunction) && func.jit_call_count >= 1_u32
+          if args.size == func.type.params.types.size
+            if jit_fn = func.jit_function
+              if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits)
+                return res
+              end
+            end
+          end
+        end
+      end
+
       executor = Executor.new(@store, @limits)
-      # Ensure the executor uses this instance's address spaces (especially memory 0)
-      # when multiple ModuleInstances share the same Store (as in the conformance runner).
-      #
-      # Also pass the current module so block type indices (multi-value blocks/ifs/loops)
-      # can resolve against this module's type section.
       executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
       executor.tag_addrs = @tag_addrs
       executor.call(func_idx, args)
