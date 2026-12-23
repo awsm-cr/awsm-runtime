@@ -349,17 +349,24 @@ module Awsm::Runtime
 
       func_idx = @function_addrs[export.index]
 
-      # Fast path: always invoke tiered JIT directly from call 1 (Baseline -> Optimized)!
-      if JIT::Engine.supported? && @limits.max_instructions.nil?
+      # Fast path: always invoke tiered JIT directly from call 1 (Baseline -> Optimized),
+      # including native JIT gas metering when `limits.max_instructions` is enabled!
+      if JIT::Engine.supported?
         func = @store.function(func_idx)
         if func.is_a?(Store::WasmFunction)
           if args.size == func.type.params.types.size
-            ensure_jit_func_table(func)
-            if jit_fn = func.jit_function
+            gas_metering = !@limits.max_instructions.nil?
+            ensure_jit_func_table(func) unless gas_metering
+            if jit_fn = func.jit_function(JIT::JitConfig.default, gas_metering)
               func.jit_call_count &+= 1_u32
-              ft_ptr = @jit_func_table.try(&.to_unsafe) || Pointer(Pointer(Void)).null
-              ft_size = @jit_func_table.try(&.size.to_u32) || 0_u32
-              if res = JIT::Engine.run(jit_fn, args, @store, @memory_addrs, @limits, JIT::JitConfig.default, ft_ptr, ft_size, @global_addrs)
+              ft_ptr = gas_metering ? Pointer(Pointer(Void)).null : (@jit_func_table.try(&.to_unsafe) || Pointer(Pointer(Void)).null)
+              ft_size = gas_metering ? 0_u32 : (@jit_func_table.try(&.size.to_u32) || 0_u32)
+              hops = func.compiled_bytecode.try(&.helper_ops)
+              if res = JIT::Engine.run(
+                   jit_fn, args, @store, @memory_addrs, @limits, JIT::JitConfig.default,
+                   ft_ptr, ft_size, @global_addrs, Pointer(UInt64).null,
+                   hops, @table_addrs, @function_addrs, @module
+                 )
                 return res
               end
             end

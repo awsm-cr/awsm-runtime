@@ -172,6 +172,27 @@ module Awsm::Runtime
     # Returns an array of values matching the function's result types.
     # Raises `CallStackLimitExceeded` if the call stack depth limit is exceeded.
     def execute_function(func : Store::WasmFunction, args : Array(Value)) : Array(Value)
+      # Always run tiered JIT natively (with JIT gas metering & exact instruction counting)!
+      if @call_depth == 0 && JIT::Engine.supported?
+        if jit_fn = func.jit_function(@jit_config, gas_metering: true)
+          func.jit_call_count &+= 1_u32
+          hops = func.compiled_bytecode.try(&.helper_ops)
+          gas_used = @instruction_count
+          begin
+            if res = JIT::Engine.run(
+                 jit_fn, args, @store, @memory_addrs, @limits, @jit_config,
+                 func.jit_func_table, func.jit_func_table_size, nil,
+                 pointerof(gas_used), hops, @table_addrs, @function_addrs, @current_module
+               )
+              @instruction_count = gas_used
+              return res
+            end
+          ensure
+            @instruction_count = gas_used
+          end
+        end
+      end
+
       # Check call depth limit
       if max_depth = @limits.max_call_depth
         if @call_depth >= max_depth
