@@ -35,8 +35,8 @@ module Awsm::Runtime
       end
 
       # Allocate initial pages
-      initial_bytes = @limits.min * PAGE_SIZE
-      @data = Bytes.new(initial_bytes.to_i32)
+      initial_bytes = (@limits.min * PAGE_SIZE).to_i32
+      @data = initial_bytes > 0 ? Bytes.new(initial_bytes) : Bytes.empty
     end
 
     def memory64? : Bool
