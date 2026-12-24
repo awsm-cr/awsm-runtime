@@ -1,5 +1,8 @@
 # awsm-runtime
 
+> [!WARNING]
+> **Experimental.** The latest release does **not** pass the full WebAssembly 3.0 testsuite, and has known memory-safety bugs. **Do not run untrusted WebAssembly with it.** Progress is tracked by the [conformance suite](https://github.com/awsm-cr/awsm/tree/main/conformance).
+
 [![CI](https://github.com/awsm-cr/awsm-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/awsm-cr/awsm-runtime/actions/workflows/ci.yml)
 
 Core **100% JIT-only WebAssembly 3.0 execution engine** in pure Crystal. `awsm-runtime` provides the `Store`, `Memory`, `Table`, `Global`, `GCHeap`, `Linker`, `ModuleInstance`, `ExecutionLimits`, and automatic multi-tier native JIT execution via [`awsm-jit`](https://github.com/awsm-cr/awsm-jit) — with **no interpreter loop**.
