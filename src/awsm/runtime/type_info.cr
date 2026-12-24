@@ -1,0 +1,53 @@
+module Awsm::Runtime
+  alias Abi = JIT::Abi
+
+  # :nodoc:
+  #
+  # Runtime types of a store, in the form that generated code reads.
+  class TypeInfos
+    @lock = Sync::RWLock.new
+    # Indexed by the number of the type.
+    @infos = [] of Abi::TypeInfo*
+    # For things of the host that no concrete type applies to.
+    NONE = new
+
+    # Type of all exceptions.
+    EXCEPTION = allocate(JIT::ObjectKind::Exception, UInt64::MAX, [] of Abi::TypeInfo*)
+
+    def [](type : Types::CanonicalType) : Abi::TypeInfo*
+      known = @lock.read { @infos[type.id]? }
+      return known if known && !known.null?
+      supertypes = type.supertypes[0...-1].map { |supertype| self[supertype] }
+      @lock.write do
+        while @infos.size <= type.id
+          @infos << Pointer(Abi::TypeInfo).null
+        end
+        kind = case type.kind
+               in .function? then JIT::ObjectKind::Function
+               in .struct?   then JIT::ObjectKind::Struct
+               in .array?    then JIT::ObjectKind::Array
+               end
+        # Another thread may have been faster.
+        @infos[type.id] = TypeInfos.allocate(kind, type.id.to_u64, supertypes) if @infos[type.id].null?
+        @infos[type.id]
+      end
+    end
+
+    protected def self.allocate(kind, id, supertypes) : Abi::TypeInfo*
+      info = GC.malloc(sizeof(Abi::TypeInfo) + (supertypes.size + 1) * 8).as(Abi::TypeInfo*)
+      info.value.kind = kind.value
+      info.value.depth = supertypes.size.to_u32
+      info.value.id = id
+      ancestors = (info + 1).as(Abi::TypeInfo**)
+      supertypes.each_with_index { |supertype, i| ancestors[i] = supertype }
+      ancestors[supertypes.size] = info
+      info
+    end
+
+    # Whether objects of type *info* belong to *type*.
+    def subtype?(info : Abi::TypeInfo*, type : Types::CanonicalType) : Bool
+      return false if info.value.depth < type.depth
+      (info + 1).as(Abi::TypeInfo**)[type.depth] == self[type]
+    end
+  end
+end

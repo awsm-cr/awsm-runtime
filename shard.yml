@@ -11,17 +11,15 @@ dependencies:
     github: awsm-cr/awsm-ast
   awsm-jit:
     github: awsm-cr/awsm-jit
-  logit:
-    github: watzon/logit
+  awsm-asm:
+    github: awsm-cr/awsm-asm
+  awsm-validator:
+    github: awsm-cr/awsm-validator
 
 development_dependencies:
   awsm-wasm:
     github: awsm-cr/awsm-wasm
   awsm-wat:
     github: awsm-cr/awsm-wat
-  awsm-wast:
-    github: awsm-cr/awsm-wast
-  awsm-validator:
-    github: awsm-cr/awsm-validator
 
 license: MIT

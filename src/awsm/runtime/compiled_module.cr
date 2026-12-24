@@ -1,0 +1,52 @@
+module Awsm::Runtime
+  # A validated module and the machine code of its functions, which are compiled
+  # when they are first called.
+  #
+  # Instances created from the same `CompiledModule` share that code.
+  #
+  # ```
+  # compiled = Awsm::Runtime::CompiledModule.new(mod)
+  # a = Awsm::Runtime::ModuleInstance.new(store, compiled)
+  # b = Awsm::Runtime::ModuleInstance.new(store, compiled)
+  # ```
+  class CompiledModule
+    getter module : AST::Module
+    # :nodoc:
+    getter info : JIT::ModuleInfo
+    @code : JIT::ModuleCode?
+    @metered_code : JIT::ModuleCode?
+
+    # Raises `Error::ValidationError` unless *mod* is valid. It must not change
+    # afterwards. *tier* only affects speed.
+    def initialize(mod : AST::Module, @tier : JIT::Tier = JIT::Tier::Automatic)
+      @module = mod
+      @info = JIT::ModuleInfo.new(mod, Validation::Validator.validate(mod))
+      @lock = Sync::RWLock.new
+      @expressions = {} of UInt64 => Void*
+    end
+
+    # Machine code of the module, which counts instructions if *metered*.
+    #
+    # :nodoc:
+    def code(metered : Bool = false) : JIT::ModuleCode
+      ready = @lock.read { metered ? @metered_code : @code }
+      ready || @lock.write do
+        if metered
+          @metered_code ||= JIT::ModuleCode.new(@info, true, @tier)
+        else
+          @code ||= JIT::ModuleCode.new(@info, false, @tier)
+        end
+      end
+    end
+
+    # Machine code of a constant expression of the module.
+    #
+    # :nodoc:
+    def expression(body : AST::Expression, type : Types::ValueType) : Void*
+      @lock.read { @expressions[body.object_id]? } || begin
+        address = code.compile_expression(body, type)
+        @lock.write { @expressions[body.object_id] = address }
+      end
+    end
+  end
+end

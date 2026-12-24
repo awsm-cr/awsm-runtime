@@ -1,0 +1,198 @@
+require "./value_stack"
+
+module Awsm::Runtime
+  # :nodoc:
+  #
+  # Instructions left for a call from the host, shared with the calls that it
+  # makes through host functions.
+  class Meter
+    @remaining : Int64
+
+    def initialize(limit : UInt64)
+      @remaining = Math.min(limit, Int64::MAX.to_u64).to_i64
+    end
+
+    # Work that may be done before asking again.
+    def grant : Int64
+      Math.min(@remaining, Activation::SLICE)
+    end
+
+    def consume(amount : Int64) : Nil
+      @remaining -= amount
+    end
+
+    def empty? : Bool
+      @remaining < 0
+    end
+  end
+
+  # :nodoc:
+  #
+  # One call from the host into generated code.
+  class Activation
+    # Units of work between chances for other fibers to run.
+    SLICE = 200_000_i64
+
+    # Native stack left for helpers and host functions.
+    private RESERVED = 512_u64 * 1024
+
+    getter context : Abi::Context*
+    # Why generated code was abandoned.
+    property error : ::Exception?
+    property frames = [] of StackFrame
+    @granted = 0_i64
+    # Highest address a value frame may ever reach.
+    @maximum : UInt64
+
+    def self.call(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
+      type = function.type
+      stack = ValueStack.acquire(Math.max(limits.max_stack_size, minimum_stack(type)))
+      begin
+        Slots.write_all(stack.base, args, type.params, function.types, function.store.infos)
+        metered(limits) { |meter| new(stack, meter).run(function.pointer) }
+        Slots.read_all(stack.base, type.results, function.types)
+      ensure
+        stack.release
+      end
+    end
+
+    # Yields the meter of the call this one is nested in, or a new one.
+    private def self.metered(limits : ExecutionLimits, &) : Nil
+      fiber = Fiber.current
+      if meter = fiber.awsm_meter
+        yield meter
+      elsif limit = limits.max_instructions
+        fiber.awsm_meter = meter = Meter.new(limit)
+        begin
+          yield meter
+        ensure
+          fiber.awsm_meter = nil
+        end
+      else
+        yield nil
+      end
+    end
+
+    private def self.minimum_stack(type : Types::FuncType) : UInt32
+      (Math.max(JIT::Layout.size(type.params), JIT::Layout.size(type.results)) * 8).to_u32
+    end
+
+    # Runs code that takes no arguments and leaves one word, in *instance*.
+    def self.evaluate(code : Void*, instance : Abi::Instance*, & : UInt64* -> T) : T forall T
+      stack = ValueStack.acquire(ExecutionLimits.default.max_stack_size)
+      begin
+        new(stack, nil).run(code, instance, Pointer(Abi::Function).null)
+        yield stack.base
+      ensure
+        stack.release
+      end
+    end
+
+    protected def initialize(@stack : ValueStack, @meter : Meter?)
+      @context = Pointer(Abi::Context).malloc(1)
+      @context.value.table = Helpers.table
+      @context.value.owner = Pointer(Void).new(object_id)
+      @maximum = @stack.base.address + usable_stack
+      @context.value.stack_limit = Math.min(@stack.limit, @maximum)
+    end
+
+    protected def run(function : Abi::Function*) : Nil
+      run(function.value.code, function.value.instance, function)
+    end
+
+    protected def run(code : Void*, instance : Abi::Instance*, function : Abi::Function*) : Nil
+      grant
+      enter = JIT::Stubs::Enter.new(JIT::Stubs.address(JIT::Stub::Enter), Pointer(Void).null)
+      status = enter.call(@context, code, @stack.base, instance, function)
+      settle
+      raise_error if status != 0
+    end
+
+    private def raise_error : NoReturn
+      exception = @context.value.exception
+      error = @error || Exceptions.error(exception.as(Abi::ExceptionObject*))
+      error.frames.concat(@frames) if error.is_a?(Error::Trap)
+      raise error
+    end
+
+    # Bytes of value stack that cannot exhaust the native stack. Because of
+    # `JIT::Lowering::MIN_FRAME`, a call never uses more than three times as
+    # much of the native stack.
+    private def usable_stack : UInt64
+      marker = 0
+      available = pointerof(marker).address &- Fiber.current.@stack.pointer.address
+      raise Traps.stack_overflow if available < RESERVED * 2
+      (available - RESERVED) // 3
+    end
+
+    # Handles a frame that ends at *address*, beyond the limit.
+    def grow_stack(address : UInt64) : Bool
+      return false if address > @maximum || !@stack.grow(address)
+      @context.value.stack_limit = Math.min(@stack.limit, @maximum)
+      true
+    end
+
+    # Accounts for the work done since the last `grant`.
+    def settle : Nil
+      @meter.try(&.consume(@granted - @context.value.quantum))
+      @granted = @context.value.quantum
+    end
+
+    def grant : Nil
+      @granted = @meter.try(&.grant) || SLICE
+      @context.value.quantum = @granted
+    end
+
+    # Called when the quantum is used up.
+    def yield_fiber : Nil
+      settle
+      raise GasExhausted.new if @meter.try(&.empty?)
+      Fiber.yield
+      grant
+    end
+
+    # Records *error* as the reason for unwinding. An exception that
+    # WebAssembly can catch becomes its own.
+    def fail(error : ::Exception) : Nil
+      @error = error
+      @context.value.exception = error.is_a?(WasmException) ? Exceptions.allocate(error).as(Void*) : Pointer(Void).null
+    end
+
+    # Records an exception thrown by WebAssembly.
+    def throw(exception : Abi::ExceptionObject*) : Nil
+      @error = nil
+      @context.value.exception = exception.as(Void*)
+    end
+
+    # Finds the handler for the pending exception, or abandons the activation
+    # and returns false. *pc* is in the function whose frame is *frame*, and
+    # *position* is where the function was, unless *pc* tells.
+    def unwind(position : UInt32?, pc : UInt64, frame : UInt64*) : Bool
+      catchable = !@context.value.exception.null?
+      until frame.as(Void*) == @context.value.entry_sp
+        if location = JIT::ModuleCode.find(pc)
+          at = position || location.position
+          if catchable && (handler = location.handler(at))
+            @context.value.resume_frame = frame.as(Void*)
+            @context.value.resume_code = handler
+            @error = nil
+            @frames.clear
+            return true
+          end
+          @frames << StackFrame.new(location.function.index, at)
+        end
+        position = nil
+        pc = frame[1]
+        frame = Pointer(UInt64).new(frame[0])
+      end
+      false
+    end
+  end
+end
+
+class Fiber
+  # Instruction budget of the WebAssembly call this fiber is in.
+  #
+  # :nodoc:
+  property awsm_meter : Awsm::Runtime::Meter?
+end

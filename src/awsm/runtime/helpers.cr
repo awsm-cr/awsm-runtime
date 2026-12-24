@@ -1,0 +1,249 @@
+module Awsm::Runtime
+  # :nodoc:
+  #
+  # The functions that generated code calls, see `JIT::Helper`.
+  #
+  # Exceptions cannot pass through generated code, so everything here records
+  # them in the `Activation` and returns a status instead.
+  module Helpers
+    private HELPERS = {} of Nil => Nil
+
+    # Defines a helper. The body sees the calling *instance*, the *slots* with
+    # operands and results, and the *immediate*. *status* is what it returns.
+    private macro helper(name, status = 0, &body)
+      {% HELPERS[name] = name.stringify.underscore.upcase.id %}
+      {{name.stringify.underscore.upcase.id}} = ->(context : Abi::Context*, raw : Abi::Instance*, slots : UInt64*, immediate : UInt64) do
+        activation = context.value.owner.as(Activation)
+        begin
+          instance = raw.value.owner.as(ModuleInstance)
+          {{body.body}}
+          {{status}}
+        rescue error
+          activation.fail(error)
+          1
+        end
+      end
+    end
+
+    CALL_HOST = ->(context : Abi::Context*, function : Abi::Function*, slots : UInt64*) do
+      activation = context.value.owner.as(Activation)
+      begin
+        host = function.value.host.as(HostFunction)
+        frame_end = (slots + host.frame_size).address
+        if frame_end > context.value.stack_limit && !activation.grow_stack(frame_end)
+          raise Traps.stack_overflow
+        end
+        activation.settle
+        caller = context.value.caller
+        host.call(Caller.new(caller.null? ? nil : caller.value.owner.as(ModuleInstance?)), slots)
+        activation.grant
+        0
+      rescue error
+        activation.fail(error)
+        1
+      end
+    end
+
+    YIELD = ->(context : Abi::Context*, instance : Abi::Instance*) do
+      activation = context.value.owner.as(Activation)
+      begin
+        activation.yield_fiber
+        0
+      rescue error
+        activation.fail(error)
+        1
+      end
+    end
+
+    GROW_STACK = ->(context : Abi::Context*, address : UInt64) do
+      activation = context.value.owner.as(Activation)
+      if activation.grow_stack(address)
+        0
+      else
+        activation.fail(Traps.stack_overflow)
+        1
+      end
+    end
+
+    COMPILE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
+      instance = raw.value.owner.as(ModuleInstance)
+      instance.function_pointer(index.to_u32).value.code = instance.code.compile(index.to_i32)
+rescue error
+  context.value.owner.as(Activation).fail(error)
+  Pointer(Void).null
+    end
+
+    OPTIMIZE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
+      instance = raw.value.owner.as(ModuleInstance)
+      function = instance.function_pointer(index.to_u32)
+      # Whatever happens, this need not be tried again soon.
+      function.value.countdown = Int32::MAX
+      begin
+        function.value.code = instance.code.optimize(index.to_i32)
+      rescue JIT::CompilationError
+        # The baseline code keeps working.
+      end
+      nil
+    end
+
+    UNWIND = ->(context : Abi::Context*, code : UInt64, position : UInt64, pc : UInt64, frame : UInt64*) do
+      activation = context.value.owner.as(Activation)
+      trap = JIT::TrapCode.new(code.to_u32!)
+      activation.fail(Traps.for(trap)) unless trap.pending?
+      activation.unwind(position.to_u32!, pc, frame) ? 1 : 0
+    end
+
+    private def self.low(immediate : UInt64) : UInt32
+      immediate.to_u32!
+    end
+
+    private def self.high(immediate : UInt64) : UInt32
+      (immediate >> 32).to_u32!
+    end
+
+    # :section: Memories
+
+    helper MemoryGrow do
+      memory = instance.memories[immediate]
+      # The error value has the width of an address.
+      slots[0] = memory.grow(slots[0]) || (memory.type.memory64? ? UInt64::MAX : UInt32::MAX.to_u64)
+    end
+
+    helper MemoryCopy do
+      Bulk.memory_copy(instance.memories[low(immediate)], instance.memories[high(immediate)], slots[0], slots[1], slots[2])
+    end
+
+    helper MemoryFill do
+      Bulk.memory_fill(instance.memories[immediate], slots[0], slots[1].to_u8!, slots[2])
+    end
+
+    helper MemoryInit do
+      Bulk.memory_init(instance, low(immediate), high(immediate), slots[0], slots[1], slots[2])
+    end
+
+    helper DataDrop do
+      instance.data[immediate] = Bytes.empty
+    end
+
+    # :section: Tables
+
+    helper TableGrow do
+      table = instance.tables[immediate]
+      old = table.grow(slots[1], Pointer(Void).new(slots[0]))
+      slots[0] = old || (table.type.memory64? ? UInt64::MAX : UInt32::MAX.to_u64)
+    end
+
+    helper TableFill do
+      instance.tables[immediate].fill(slots[0], Pointer(Void).new(slots[1]), slots[2])
+    end
+
+    helper TableCopy do
+      Bulk.table_copy(instance.tables[low(immediate)], instance.tables[high(immediate)], slots[0], slots[1], slots[2])
+    end
+
+    helper TableInit do
+      Bulk.table_init(instance, low(immediate), high(immediate), slots[0], slots[1], slots[2])
+    end
+
+    helper ElemDrop do
+      instance.elements[immediate] = Slice(Void*).empty
+    end
+
+    # :section: Objects
+
+    helper StructNew do
+      slots[0] = Objects.struct(instance, immediate.to_u32).address
+    end
+
+    helper ArrayNew do
+      type = immediate.to_u32
+      storage = instance.compiled.info.element_storage(type)
+      size = slots[storage.b128? ? 2 : 1].to_u32
+      array = Objects.array(instance, type, size)
+      Objects.fill(array, storage, 0_u32, slots, size)
+      slots[0] = array.address
+    end
+
+    helper ArrayNewDefault do
+      slots[0] = Objects.array(instance, immediate.to_u32, slots[0].to_u32).address
+    end
+
+    helper ArrayNewData do
+      type = low(immediate)
+      size = slots[1].to_u32
+      bytes = size.to_u64 << instance.compiled.info.element_storage(type).shift
+      data = Bulk.data(instance, high(immediate), slots[0], bytes)
+      array = Objects.array(instance, type, size)
+      (array + 1).as(UInt8*).copy_from(data, bytes)
+      slots[0] = array.address
+    end
+
+    helper ArrayNewElem do
+      size = slots[1].to_u32
+      elements = Bulk.elements(instance, high(immediate), slots[0], size.to_u64)
+      array = Objects.array(instance, low(immediate), size)
+      (array + 1).as(Void**).copy_from(elements, size)
+      slots[0] = array.address
+    end
+
+    helper ArrayFill do
+      storage = instance.compiled.info.element_storage(immediate.to_u32)
+      count = slots[storage.b128? ? 4 : 3]
+      Objects.fill(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, slots + 2, count.to_u32)
+    end
+
+    helper ArrayCopy do
+      storage = JIT::Storage.new(immediate.to_u32)
+      count = slots[4].to_u32
+      target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
+      source = Objects.elements(Pointer(Abi::ArrayObject).new(slots[2]), storage, slots[3].to_u32, count)
+      target.move_from(source, count.to_u64 << storage.shift)
+    end
+
+    helper ArrayInitData do
+      storage = instance.compiled.info.element_storage(low(immediate))
+      count = slots[3].to_u32
+      target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
+      bytes = count.to_u64 << storage.shift
+      target.copy_from(Bulk.data(instance, high(immediate), slots[2], bytes), bytes)
+    end
+
+    helper ArrayInitElem do
+      count = slots[3].to_u32
+      target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), JIT::Storage::B64, slots[1].to_u32, count)
+      target.as(Void**).copy_from(Bulk.elements(instance, high(immediate), slots[2], count.to_u64), count)
+    end
+
+    # :section: Exceptions
+
+    helper Throw, status: 1 do
+      tag = instance.tags[immediate]
+      size = JIT::Layout.size(tag.type.params)
+      exception = Exceptions.allocate(tag, size)
+      (exception + 1).as(UInt64*).copy_from(slots, size)
+      activation.throw(exception)
+    end
+
+    helper ThrowRef, status: 1 do
+      raise Traps.for(JIT::TrapCode::NullExceptionReference) if slots[0] == 0
+      activation.throw(Pointer(Abi::ExceptionObject).new(slots[0]))
+    end
+
+    # Addresses of helpers and stubs, for `JIT::Abi::Context#table`.
+    class_getter table : Void** do
+      size = JIT::Helper.values.size + JIT::Stub.values.size
+      table = Pointer(Void*).malloc(size)
+      table[JIT::Helper::CallHost.value] = CALL_HOST.pointer
+      table[JIT::Helper::Yield.value] = YIELD.pointer
+      table[JIT::Helper::GrowStack.value] = GROW_STACK.pointer
+      table[JIT::Helper::Compile.value] = COMPILE.pointer
+      table[JIT::Helper::Optimize.value] = OPTIMIZE.pointer
+      table[JIT::Helper::Unwind.value] = UNWIND.pointer
+      {% for name, constant in HELPERS %}
+        table[JIT::Helper::{{name}}.value] = {{constant}}.pointer
+      {% end %}
+      JIT::Stub.each { |stub| table[stub.table_index] = JIT::Stubs.address(stub) }
+      table
+    end
+  end
+end
