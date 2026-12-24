@@ -79,6 +79,19 @@ module Awsm::Runtime
       self
     end
 
+    # Defines a host function whose block also receives the `Caller`, giving it
+    # access to the calling instance's memory. Exceptions raised in the block
+    # propagate unchanged to whoever called into the guest.
+    #
+    # ```
+    # linker.define_host_function("env", "size", type) do |caller, _args|
+    #   [Awsm::Value.i32(caller.memory?.try(&.size.to_i32) || 0)]
+    # end
+    # ```
+    def define_host_function(module_name : String, name : String, func_type : Types::FuncType, &block : Caller, Array(Value) -> Array(Value)) : self
+      define_function(module_name, name, Store::HostFunction.new(func_type, block))
+    end
+
     # Registers an existing `Store::FunctionInstance` (such as another module's exported
     # function or a pre-built `Store::HostFunction`) under `(module_name, name)`.
     #

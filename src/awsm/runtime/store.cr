@@ -93,6 +93,10 @@ module Awsm::Runtime
       property ast_module : AST::Module? = nil
       property module_func_idx : UInt32? = nil
       property module_func_sigs : Array({Int32, Int32})? = nil
+      # Instance whose index spaces this function's code refers to.
+      # :nodoc:
+      property owner : ModuleInstance? = nil
+
       property jit_func_table : Pointer(Pointer(Void)) = Pointer(Pointer(Void)).null
       property jit_func_table_size : UInt32 = 0_u32
       property jit_call_count : UInt32 = 0_u32
@@ -272,14 +276,19 @@ module Awsm::Runtime
       # The function's type signature
       getter type : Types::FuncType
 
-      @callback : Proc(Array(Value), Array(Value))
+      @callback : Proc(Caller, Array(Value), Array(Value))
 
       # Creates a new host function.
       #
       # Parameters:
       # - `type`: The function's type signature
       # - `callback`: A proc that takes an array of arguments and returns an array of results
-      def initialize(@type : Types::FuncType, @callback : Proc(Array(Value), Array(Value)))
+      def initialize(@type : Types::FuncType, callback : Proc(Array(Value), Array(Value)))
+        @callback = ->(_caller : Caller, args : Array(Value)) { callback.call(args) }
+      end
+
+      # Creates a host function that is told which instance called it.
+      def initialize(@type : Types::FuncType, @callback : Proc(Caller, Array(Value), Array(Value)))
       end
 
       # Invokes the host function with the given arguments.
@@ -288,8 +297,8 @@ module Awsm::Runtime
       # - `args`: Array of `Value` objects matching the function's parameter types
       #
       # Returns an array of `Value` objects matching the function's result types.
-      def invoke(args : Array(Value)) : Array(Value)
-        @callback.call(args)
+      def invoke(args : Array(Value), caller : Caller = Caller.new(nil)) : Array(Value)
+        @callback.call(caller, args)
       end
     end
 

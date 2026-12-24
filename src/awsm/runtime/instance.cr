@@ -48,6 +48,7 @@ module Awsm::Runtime
     getter table_addrs : Array(UInt32)
     getter memory_addrs : Array(UInt32)
     getter global_addrs : Array(UInt32)
+    getter tag_addrs : Array(UInt32)
 
     # Execution limits for this instance
     getter limits : ExecutionLimits
@@ -215,6 +216,7 @@ module Awsm::Runtime
         func_type = @module.types[type_idx]
         name = func_names[idx.to_u32]?
         wasm_func = Store::WasmFunction.new(func_type, func, name)
+        wasm_func.owner = self
         wasm_func.module_func_idx = (import_count + idx).to_u32
         @function_addrs << @store.add_function(wasm_func)
       end
@@ -367,8 +369,18 @@ module Awsm::Runtime
       raise KeyError.new("Export not found: #{name}") unless export
       raise "Export is not a function: #{name}" unless export.kind.function?
 
-      func_idx = @function_addrs[export.index]
+      call_store_function(@function_addrs[export.index], args)
+    end
 
+    # The exported memory called *name*, if there is one.
+    def exported_memory?(name : String) : Memory?
+      return unless export = @exports[name]?
+      @store.memory(@memory_addrs[export.index]) if export.kind.memory?
+    end
+
+    # Runs a function owned by this instance (or a host function) given its store address.
+    # :nodoc:
+    def call_store_function(func_idx : UInt32, args : Array(Value)) : Array(Value)
       # 100% JIT-only execution from call 1 (Baseline -> Optimized), including gas metering,
       # memory64, host imports, WasmGC, SIMD, and Exception Handling!
       func = @store.function(func_idx)
@@ -378,11 +390,14 @@ module Awsm::Runtime
         return func.invoke(args)
       when Store::WasmFunction
         raise Error::WrongNumberOfArguments.new(func.type.params.types.size, args.size) if args.size != func.type.params.types.size
+        if (owner = func.owner) && !owner.same?(self)
+          return owner.call_store_function(func_idx, args)
+        end
         gas_metering = !@limits.max_instructions.nil?
         mem64 = !@memory_addrs.empty? && @store.memory(@memory_addrs[0]).memory64?
         ensure_jit_func_table(func) unless gas_metering
         jit_fn = func.jit_function(JIT::JitConfig.default, gas_metering, mem64)
-        raise Error::RuntimeError.new("JIT compilation failed for function '#{name}'") unless jit_fn
+        raise Error::RuntimeError.new("JIT compilation failed for function #{func_idx}") unless jit_fn
         func.jit_call_count &+= 1_u32
         ft_ptr = gas_metering ? Pointer(Pointer(Void)).null : (@jit_func_table.try(&.to_unsafe) || Pointer(Pointer(Void)).null)
         ft_size = gas_metering ? 0_u32 : (@jit_func_table.try(&.size.to_u32) || 0_u32)
@@ -391,7 +406,7 @@ module Awsm::Runtime
           jit_fn, args, @store, @memory_addrs, @limits, JIT::JitConfig.default,
           ft_ptr, ft_size, @global_addrs, Pointer(UInt64).null,
           bc.try(&.helper_ops), @table_addrs, @function_addrs, @module,
-          @tag_addrs, bc.try(&.try_tables)
+          @tag_addrs, bc.try(&.try_tables), instance: self
         ).not_nil!
       else
         raise Error::RuntimeError.new("Unknown function type: #{func.class}")
@@ -457,10 +472,7 @@ module Awsm::Runtime
     private def call_by_index(module_func_idx : UInt32, args : Array(Value)) : Array(Value)
       raise "Function index out of bounds" if module_func_idx >= @function_addrs.size
       store_func_idx = @function_addrs[module_func_idx]
-      executor = Executor.new(@store, @limits)
-      executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
-      executor.tag_addrs = @tag_addrs
-      executor.call(store_func_idx, args)
+      call_store_function(store_func_idx, args)
     end
 
     # Lazily initializes the module-wide JIT function table for cross-function direct calls
@@ -481,7 +493,7 @@ module Awsm::Runtime
       # Pass 1: collect signatures for all bytecode-compilable WasmFunctions
       count.times do |idx|
         f = @store.function(@function_addrs[idx])
-        if f.is_a?(Store::WasmFunction)
+        if f.is_a?(Store::WasmFunction) && f.owner.same?(self)
           if fbc = f.compiled_bytecode
             sigs[idx] = {fbc.param_count, fbc.local_count}
           end

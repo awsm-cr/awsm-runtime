@@ -66,6 +66,12 @@ module Awsm::Runtime
       # Module-to-store function address mapping, if any.
       getter function_addrs : Array(UInt32)?
 
+      # Instance whose code is running, if known.
+      getter instance : ModuleInstance?
+
+      # Module-to-store global address mapping, if any.
+      getter global_addrs : Array(UInt32)?
+
       # Module-to-store exception tag address mapping, if any.
       getter tag_addrs : Array(UInt32)?
 
@@ -112,6 +118,8 @@ module Awsm::Runtime
         @helper_ops : Array(AST::Instruction),
         @try_tables : Array(Array(TryCatchEntry)) = [] of Array(TryCatchEntry),
         @current_module : AST::Module? = nil,
+        @global_addrs : Array(UInt32)? = nil,
+        @instance : ModuleInstance? = nil,
       )
         @value_arena = [] of Value
         @try_stack = [] of Int32
@@ -207,34 +215,48 @@ module Awsm::Runtime
       end
       args.reverse!
 
-      results = case callee
-                when Store::HostFunction
-                  callee.invoke(args)
-                when Store::WasmFunction
-                  if ctx.value.call_depth >= ctx.value.max_call_depth
-                    raise Error::CallStackLimitExceeded.new(ctx.value.max_call_depth.to_u32)
-                  end
-                  mem0 = if addrs = state.memory_addrs
-                           addrs.empty? ? nil : state.store.memory(addrs[0])
-                         else
-                           nil
-                         end
-                  mem64 = mem0 ? mem0.memory64? : false
-                  gas_metering = !state.limits.max_instructions.nil?
-                  jf = callee.jit_function(JitConfig.default, gas_metering, mem64)
-                  raise Error::RuntimeError.new("JIT compilation failed for callee") unless jf
-                  callee.jit_call_count &+= 1_u32
-                  bc = callee.compiled_bytecode
-                  run(
-                    jf, args, state.store, state.memory_addrs, state.limits, JitConfig.default,
-                    callee.jit_func_table, callee.jit_func_table_size, nil,
-                    Pointer(UInt64).null, bc.try(&.helper_ops),
-                    state.table_addrs, state.function_addrs, state.current_module,
-                    state.tag_addrs, bc.try(&.try_tables), ctx.value.call_depth
-                  ).not_nil!
-                else
-                  raise Error::RuntimeError.new("Unknown function type: #{callee.class}")
-                end
+      # The callee may read or write our globals (directly or by re-entering this
+      # instance), so publish them first and re-read them afterwards.
+      globals = state.global_addrs
+      globals = nil if ctx.value.globals_ptr.null?
+      sync_globals_out(state.store, globals, ctx.value.globals_ptr, globals.size) if globals
+      results = begin
+        case callee
+        when Store::HostFunction
+          callee.invoke(args, Caller.new(state.instance))
+        when Store::WasmFunction
+          if ctx.value.call_depth >= ctx.value.max_call_depth
+            raise Error::CallStackLimitExceeded.new(ctx.value.max_call_depth.to_u32)
+          end
+          owner = callee.owner
+          memory_addrs = owner ? owner.memory_addrs : state.memory_addrs
+          mem64 = memory_addrs && !memory_addrs.empty? ? state.store.memory(memory_addrs[0]).memory64? : false
+          jf = callee.jit_function(JitConfig.default, !state.limits.max_instructions.nil?, mem64)
+          raise Error::RuntimeError.new("JIT compilation failed for callee") unless jf
+          callee.jit_call_count &+= 1_u32
+          bc = callee.compiled_bytecode
+          gas_used = ctx.value.gas_used
+          begin
+            run(
+              jf, args, state.store, memory_addrs, state.limits, JitConfig.default,
+              callee.jit_func_table, callee.jit_func_table_size,
+              owner ? owner.global_addrs : state.global_addrs,
+              pointerof(gas_used), bc.try(&.helper_ops),
+              owner ? owner.table_addrs : state.table_addrs,
+              owner ? owner.function_addrs : state.function_addrs,
+              owner ? owner.module : state.current_module,
+              owner ? owner.tag_addrs : state.tag_addrs,
+              bc.try(&.try_tables), ctx.value.call_depth + 1, owner
+            ).not_nil!
+          ensure
+            ctx.value.gas_used = gas_used
+          end
+        else
+          raise Error::RuntimeError.new("Unknown function type: #{callee.class}")
+        end
+      ensure
+        sync_globals_in(state.store, globals, ctx.value.globals_ptr, globals.size) if globals
+      end
 
       results.each do |res|
         push_u64(ctx, state.box_value(res))
@@ -670,6 +692,7 @@ module Awsm::Runtime
       tag_addrs : Array(UInt32)? = nil,
       try_tables : Array(Array(TryCatchEntry))? = nil,
       initial_call_depth : Int32 = 0,
+      instance : ModuleInstance? = nil,
     ) : Array(Value)?
       mem0 : Memory? = if addrs = memory_addrs
         addrs.empty? ? nil : store.memory(addrs[0])
@@ -686,7 +709,7 @@ module Awsm::Runtime
         store, memory_addrs, table_addrs, function_addrs, tag_addrs, limits,
         helper_ops || [] of AST::Instruction,
         try_tables || [] of Array(TryCatchEntry),
-        current_module
+        current_module, global_addrs, instance
       )
       helper_fn = JIT_HELPER_TRAMPOLINE.pointer
       helper_data = Box.box(hs)
