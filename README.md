@@ -1,34 +1,21 @@
 # awsm-runtime
 
-> [!WARNING]
-> **Experimental.** The latest release does **not** pass the full WebAssembly 3.0 testsuite, and has known memory-safety bugs. **Do not run untrusted WebAssembly with it.** Progress is tracked by the [conformance suite](https://github.com/awsm-cr/awsm/tree/main/conformance).
-
 [![CI](https://github.com/awsm-cr/awsm-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/awsm-cr/awsm-runtime/actions/workflows/ci.yml)
 
-Core **100% JIT-only WebAssembly 3.0 execution engine** in pure Crystal. `awsm-runtime` provides the `Store`, `Memory`, `Table`, `Global`, `GCHeap`, `Linker`, `ModuleInstance`, `ExecutionLimits`, and automatic multi-tier native JIT execution via [`awsm-jit`](https://github.com/awsm-cr/awsm-jit) — with **no interpreter loop**.
+Runs WebAssembly 3.0 modules in pure Crystal. All code is compiled to machine code by [`awsm-jit`](https://github.com/awsm-cr/awsm-jit).
 
-Use `awsm-runtime` (paired with `awsm-wasm` and `awsm-validator`) when you want a fast, sandboxed, Fiber-friendly WebAssembly compute runtime without pulling in WASI, Component Model, or text parsers.
+This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](https://github.com/awsm-cr/awsm-wasm) or [`awsm-wat`](https://github.com/awsm-cr/awsm-wat), or use [`awsm`](https://github.com/awsm-cr/awsm), which has everything including WASI.
 
-## Features & Capabilities
+- Passes the complete [official testsuite](https://github.com/awsm-cr/awsm/tree/main/conformance), which CI runs with every change.
+- Limits instructions, stack, memory and table sizes of each instance.
+- Host functions can block: only the calling fiber waits.
+- Garbage collected objects are managed by Crystal's own collector.
 
-- **100% Tiered JIT Execution (Zero Interpreter)**:
-  - Compiles every function on call 1 at `Tier::Baseline` for fast startup, then automatically re-optimizes hot functions to `Tier::Optimized` (peephole optimizer, fused super-instructions, GPR/FP register allocation, typed Top-of-Stack register caching, and cross-function native calls)
-  - Optional **native JIT gas metering** (`ExecutionLimits#max_instructions`) — emits zero gas instructions when unlimited, and enforces exact instruction budgets with `GasExhausted` bailouts when enabled
-  - Native `RuntimeHelper` trampoline seamlessly handles host imports, `call_indirect`, `call_ref`, `memory.grow/copy/fill`, multi-memory, WasmGC, SIMD, and Exception Handling right from JIT machine code
-- **Full WebAssembly 3.0 Core Coverage**:
-  - 128-bit SIMD (`0xFD`) and Relaxed SIMD (`0x100..0x113`) via `SimdExecutor`
-  - WasmGC (`0xFB`): `GCHeap` with structs, arrays, `i31`, runtime subtyping & casts (`ref.test`, `ref.cast`, `br_on_cast`)
-  - Exception Handling (`tag`, `throw`, `throw_ref`, `try_table`)
-  - Tail Calls (`return_call`, `return_call_indirect`, `return_call_ref`) in O(1) stack space
-  - Typed Function References, Multi-Memory, Memory64, Bulk Memory, Reference Types, and Extended Constant Expressions
-- **Resource & Sandbox Limits (`ExecutionLimits`)**:
-  - Configurable `max_call_depth`, `max_memory_pages`, `max_table_elements`, and instruction/fuel budgets
-- **Crystal Fiber Integration**:
-  - Host functions can freely perform blocking Crystal I/O, spawn Fibers, and communicate over `Channel`s without stalling the scheduler
+It is new and has not been audited, so be careful with modules you do not trust.
 
 ## Installation
 
-Add `awsm-runtime` to your `shard.yml`:
+Add this to your `shard.yml` and run `shards install`:
 
 ```yaml
 dependencies:
@@ -36,39 +23,48 @@ dependencies:
     github: awsm-cr/awsm-runtime
 ```
 
-Run `shards install`.
-
 ## Usage
 
 ```crystal
 require "awsm-runtime"
-require "awsm-wasm"
+require "awsm-wat"
 
-mod = Awsm::Binary::Parser.parse(File.read("math.wasm").to_slice)
-store = Awsm::Runtime::Store.new
+mod = Awsm::Text::Parser.parse(<<-WAT)
+  (module
+    (import "env" "log" (func $log (param i32)))
+    (memory (export "memory") 1)
+    (func (export "add") (param i32 i32) (result i32)
+      (call $log (local.get 0))
+      (i32.add (local.get 0) (local.get 1))))
+  WAT
+
 linker = Awsm::Runtime::Linker.new
+linker.define("env", "log", ->(value : Int32) { puts "guest: #{value}" })
 
-# Optionally register host imports
-linker.define_func_i32("env", "log") do |val|
-  puts "Guest logged: #{val}"
-  nil
-end
-
-limits = Awsm::Runtime::ExecutionLimits.new(max_call_depth: 512_u32)
+store = Awsm::Runtime::Store.new
+limits = Awsm::Runtime::ExecutionLimits.new(max_instructions: 1_000_000_u64)
 instance = Awsm::Runtime::ModuleInstance.new(store, mod, linker, limits)
 
-results = instance.call("fib", [Awsm::Runtime::Value.i32(25)])
-puts "fib(25) = #{results[0].as_i32}" # => 75025
+puts instance.call("add", [Awsm::Value.i32(2), Awsm::Value.i32(3)])[0].as_i32
+
+memory = instance.export?("memory").as(Awsm::Runtime::Memory)
+memory.write(0, 42_u32)
 ```
 
-## Development & Testing
+To create many instances of a module, wrap it in a `CompiledModule` once. Its instances share machine code.
 
-```bash
-crystal spec
-crystal spec -Dmt
-crystal tool format --check
-```
+### Errors
+
+| Raised | When |
+| --- | --- |
+| `Awsm::Error::ValidationError` | the module is invalid |
+| `Awsm::Error::ImportError` | an import is missing or has the wrong type |
+| `Awsm::Error::Trap` | the guest traps; `frames` tells where |
+| `Awsm::Runtime::GasExhausted` | a call exceeds `max_instructions` |
+| `Awsm::Runtime::WasmException` | the guest throws and does not catch |
+
+Exceptions raised by host functions pass through the guest unchanged.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
