@@ -256,49 +256,21 @@ describe Awsm::Runtime::Executor do
   end
 
   describe "reference instructions" do
-    it "executes ref.null funcref" do
-      store = Awsm::Runtime::Store.new
-      executor = Awsm::Runtime::Executor.new(store)
+    it "evaluates ref.null in constant expressions" do
+      {
+        Awsm::Types::AbstractHeapType::Func   => Awsm::Runtime::Value::Kind::FuncRef,
+        Awsm::Types::AbstractHeapType::Extern => Awsm::Runtime::Value::Kind::ExternRef,
+      }.each do |type, kind|
+        mod = Awsm::AST::Module.new
+        init = [Awsm::AST::RefNullInstruction.new(Awsm::Types::HeapType.abstract(type))] of Awsm::AST::Instruction
+        mod.globals << Awsm::AST::Global.new(Awsm::Types::GlobalType.new(Awsm::Types::ValueType.ref(type), false), init)
+        store = Awsm::Runtime::Store.new
+        Awsm::Runtime::ModuleInstance.new(store, mod, Awsm::Runtime::Linker.new)
 
-      # Create a ref.null instruction for funcref
-      instr = Awsm::AST::RefNullInstruction.new(Awsm::Types::ValueType::FuncRef)
-      executor.operand_stack.size.should eq(0)
-
-      # Execute it manually
-      case instr.ref_type
-      when .func_ref?
-        executor.operand_stack.push(Awsm::Runtime::Value.func_ref(nil))
-      when .extern_ref?
-        executor.operand_stack.push(Awsm::Runtime::Value.extern_ref(nil))
+        value = store.global(0_u32).get
+        value.kind.should eq(kind)
+        (kind.func_ref? ? value.as_func_ref : value.as_extern_ref).should be_nil
       end
-
-      # Verify a null funcref was pushed
-      executor.operand_stack.size.should eq(1)
-      val = executor.operand_stack.pop
-      val.kind.should eq(Awsm::Runtime::Value::Kind::FuncRef)
-      val.as_func_ref.should be_nil
-    end
-
-    it "executes ref.null externref" do
-      store = Awsm::Runtime::Store.new
-      executor = Awsm::Runtime::Executor.new(store)
-
-      # Create a ref.null instruction for externref
-      instr = Awsm::AST::RefNullInstruction.new(Awsm::Types::ValueType::ExternRef)
-
-      # Execute it manually
-      case instr.ref_type
-      when .func_ref?
-        executor.operand_stack.push(Awsm::Runtime::Value.func_ref(nil))
-      when .extern_ref?
-        executor.operand_stack.push(Awsm::Runtime::Value.extern_ref(nil))
-      end
-
-      # Verify a null externref was pushed
-      executor.operand_stack.size.should eq(1)
-      val = executor.operand_stack.pop
-      val.kind.should eq(Awsm::Runtime::Value::Kind::ExternRef)
-      val.as_extern_ref.should be_nil
     end
 
     it "executes ref.func" do

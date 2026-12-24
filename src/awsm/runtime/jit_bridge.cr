@@ -344,11 +344,7 @@ module Awsm::Runtime
       when AST::RefFuncInstruction
         push_u64(ctx, state.box_value(Value.func_ref(instr.func_idx)))
       when AST::RefNullInstruction
-        val = case instr.ref_type
-              when .func_ref?   then Value.func_ref(nil)
-              when .extern_ref? then Value.extern_ref(nil)
-              else                   Value.func_ref(nil)
-              end
+        val = instr.heap_type.abstract_type.try(&.extern?) ? Value.extern_ref(nil) : Value.func_ref(nil)
         push_u64(ctx, state.box_value(val))
       when AST::CallRefInstruction
         ref_val = state.value_arena[pop_u64(ctx).to_i32]
@@ -366,7 +362,7 @@ module Awsm::Runtime
         faddr = state.function_addrs ? state.function_addrs.not_nil![fidx] : fidx
         callee = state.store.function(faddr)
         if mod = state.current_module
-          expected_type = mod.types[instr.type_idx]
+          expected_type = mod.types.func_type(instr.type_idx)
           unless callee.type == expected_type
             raise Error::IndirectCallTypeMismatch.new
           end
@@ -410,7 +406,7 @@ module Awsm::Runtime
         end
       when AST::GcTypeInstruction
         mod = state.current_module.not_nil!
-        sub_type = mod.sub_types[instr.type_idx]
+        sub_type = mod.types[instr.type_idx]
         case instr.gc_opcode
         when .struct_new?
           st = sub_type.composite.as(Types::StructType)
@@ -435,7 +431,7 @@ module Awsm::Runtime
         push_u64(ctx, state.box_value(val))
       when AST::GcArrayNewFixedInstruction
         mod = state.current_module.not_nil!
-        arr_t = mod.sub_types[instr.type_idx].composite.as(Types::ArrayType)
+        arr_t = mod.types[instr.type_idx].composite.as(Types::ArrayType)
         elem_vt = storage_to_value_type(arr_t.element.storage_type)
         elems = Array(Value).new(instr.count.to_i32)
         instr.count.times { elems << state.unbox_value(pop_u64(ctx), elem_vt) }
@@ -461,9 +457,9 @@ module Awsm::Runtime
                     instr.nullable?
                   end
         case instr.gc_opcode
-        when .ref_test?
+        when .ref_test?, .ref_test_null?
           push_u64(ctx, matched ? 1_u64 : 0_u64)
-        when .ref_cast?
+        when .ref_cast?, .ref_cast_null?
           raise Error::Trap.new("cast failure") unless matched
           push_u64(ctx, state.box_value(ref_val))
         end
@@ -632,7 +628,7 @@ module Awsm::Runtime
 
     private def self.is_subtype?(mod : AST::Module, actual : UInt32, target : UInt32) : Bool
       return true if actual == target
-      sub = mod.sub_types[actual]?
+      sub = mod.types[actual]?
       return false unless sub
       sub.super_types.any? { |sup| is_subtype?(mod, sup, target) }
     end

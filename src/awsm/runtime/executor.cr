@@ -324,8 +324,6 @@ module Awsm::Runtime
         execute_call_ref(instr)
       when AST::ReturnCallRefInstruction
         execute_return_call_ref(instr)
-      when AST::BrOnNullInstruction
-        execute_br_on_null(instr)
       when AST::ThrowInstruction
         execute_throw(instr)
       when AST::TryTableInstruction
@@ -1251,16 +1249,8 @@ module Awsm::Runtime
         # Multi-value block/loop/if signatures come from the *current module's* type section.
         type_idx = block_type.type_index.not_nil!
         mod = @current_module || raise "Executor missing current module for block type index lookup"
-        func_type = mod.types[type_idx]
+        func_type = mod.types.func_type(type_idx)
         results ? func_type.results.types.size : func_type.params.types.size
-      when .multi_value?
-        # Inline multi-value from text format parsing.
-        # Note: MultiValue only stores result types, not params.
-        if results
-          block_type.result_types.try(&.size) || 0
-        else
-          0
-        end
       else
         0
       end
@@ -1324,10 +1314,8 @@ module Awsm::Runtime
         if condition != 0
           perform_branch(instr.label_idx)
         end
-      when .return?
-        # Return from function - branch to outermost frame
-        depth = @control_stack.size - 1
-        perform_branch(depth.to_u32)
+      when .br_on_null?, .br_on_non_null?
+        execute_br_on_null(instr)
       else
         raise "Unknown branch opcode: #{instr.opcode}"
       end
@@ -1429,7 +1417,7 @@ module Awsm::Runtime
       # IMPORTANT: `call_indirect`'s `type_idx` is a type index in the *current module's*
       # type section (not the Store's type space).
       mod = @current_module || raise "Executor missing current module for call_indirect type index lookup"
-      expected_type = mod.types[instr.type_idx]
+      expected_type = mod.types.func_type(instr.type_idx)
 
       # Pop the table index from the stack (reinterpret i32 bits as u32)
       table_elem_idx = @operand_stack.pop_i32.unsafe_as(UInt32)
@@ -1667,14 +1655,7 @@ module Awsm::Runtime
 
     # Execute ref.null - push a null reference of the given type
     private def execute_ref_null(instr : AST::RefNullInstruction) : Nil
-      case instr.ref_type
-      when .func_ref?
-        @operand_stack.push(Value.func_ref(nil))
-      when .extern_ref?
-        @operand_stack.push(Value.extern_ref(nil))
-      else
-        raise "Invalid reference type for ref.null: #{instr.ref_type}"
-      end
+      @operand_stack.push(default_value(Types::ValueType.ref(instr.heap_type)))
     end
 
     # Execute ref.func - push a function reference
@@ -1710,7 +1691,7 @@ module Awsm::Runtime
         elem = table.get(index)
 
         # Create the appropriate reference type based on table element type
-        if table.table_type.elem_type.func_ref?
+        if function_reference?(table.table_type.elem_type)
           @operand_stack.push(Value.func_ref(elem))
         else
           @operand_stack.push(Value.extern_ref(elem))
@@ -1722,7 +1703,7 @@ module Awsm::Runtime
         index = @operand_stack.pop_i32.unsafe_as(UInt32)
 
         # Extract the reference index, checking type matches table element type
-        ref_idx = if table.table_type.elem_type.func_ref?
+        ref_idx = if function_reference?(table.table_type.elem_type)
                     raise Error::TypeMismatch.new("funcref", val.kind.to_s) unless val.kind.func_ref?
                     val.as_func_ref
                   else
@@ -2049,7 +2030,7 @@ module Awsm::Runtime
       end
 
       # Extract nullable ref index from value, checking type matches table element type
-      init_val = if table.table_type.elem_type.func_ref?
+      init_val = if function_reference?(table.table_type.elem_type)
                    raise Error::TypeMismatch.new("funcref", val.kind.to_s) unless val.kind.func_ref?
                    val.as_func_ref
                  else
@@ -2105,7 +2086,7 @@ module Awsm::Runtime
       table = @store.table(table_addr)
 
       # Extract nullable ref index from value, checking type matches table element type
-      fill_val = if table.table_type.elem_type.func_ref?
+      fill_val = if function_reference?(table.table_type.elem_type)
                    raise Error::TypeMismatch.new("funcref", val.kind.to_s) unless val.kind.func_ref?
                    val.as_func_ref
                  else
@@ -2124,22 +2105,31 @@ module Awsm::Runtime
       end
     end
 
+    # Whether values of *type* refer to functions.
+    private def function_reference?(type : Types::ValueType) : Bool
+      return false unless heap_type = type.ref_type.try(&.heap_type)
+      if index = heap_type.type_index
+        !!@current_module.try(&.types[index]?.try(&.func_type?))
+      else
+        heap_type.abstract_type.in?(Types::AbstractHeapType::Func, Types::AbstractHeapType::NoFunc)
+      end
+    end
+
     # Get default value for a type
     private def default_value(type : Types::ValueType) : Value
+      return Value.func_ref(nil) if function_reference?(type)
       case type
       when .i32?                           then Value.i32(0)
       when .i64?                           then Value.i64(0_i64)
       when .f32?                           then Value.f32(0_f32)
       when .f64?                           then Value.f64(0_f64)
       when .v128?                          then Value.v128(V128.zero)
-      when .func_ref?, .null_func_ref?     then Value.func_ref(nil)
       when .extern_ref?, .null_extern_ref? then Value.extern_ref(nil)
       when .exn_ref?, .null_exn_ref?       then Value.exn_ref(nil)
       when .i31_ref?                       then Value.i31_ref(nil)
       when .struct_ref?                    then Value.struct_ref(nil)
       when .array_ref?                     then Value.array_ref(nil)
-      when .any_ref?, .eq_ref?, .null_ref?, .typed_ref?, .typed_ref_null?
-        Value.null_ref
+      when .reference?                     then Value.null_ref
       else
         raise "Unknown value type: #{type}"
       end

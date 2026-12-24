@@ -18,7 +18,6 @@ describe "Element Segment Initialization" do
       [] of Awsm::Types::ValueType,
       [Awsm::AST::SimpleInstruction.new(Awsm::AST::Opcode::Nop).as(Awsm::AST::Instruction)]
     )
-    mod.function_types << 0_u32
     mod.functions << func
 
     # Add a table (10 entries)
@@ -26,7 +25,7 @@ describe "Element Segment Initialization" do
       Awsm::Types::Limits.new(10_u32),
       Awsm::Types::ValueType::FuncRef
     )
-    mod.tables << table_type
+    mod.tables << Awsm::AST::Table.new(table_type)
 
     # Add an element segment that stores function 0 at table index 0
     offset_expr = [Awsm::AST::I32ConstInstruction.new(0).as(Awsm::AST::Instruction)]
@@ -65,7 +64,6 @@ describe "Element Segment Initialization" do
         [] of Awsm::Types::ValueType,
         [Awsm::AST::SimpleInstruction.new(Awsm::AST::Opcode::Nop).as(Awsm::AST::Instruction)]
       )
-      mod.function_types << 0_u32
       mod.functions << func
     end
 
@@ -74,7 +72,7 @@ describe "Element Segment Initialization" do
       Awsm::Types::Limits.new(10_u32),
       Awsm::Types::ValueType::FuncRef
     )
-    mod.tables << table_type
+    mod.tables << Awsm::AST::Table.new(table_type)
 
     # Element at offset 0: function 0
     mod.elements << Awsm::AST::Element.active(
@@ -124,7 +122,6 @@ describe "Element Segment Initialization" do
       Awsm::Types::ResultType.new([] of Awsm::Types::ValueType)
     )
     mod.types << func_type
-    mod.function_types << 0_u32
     mod.functions << Awsm::AST::Function.new(
       0_u32,
       [] of Awsm::Types::ValueType,
@@ -136,7 +133,7 @@ describe "Element Segment Initialization" do
       Awsm::Types::Limits.new(10_u32),
       Awsm::Types::ValueType::FuncRef
     )
-    mod.tables << table_type
+    mod.tables << Awsm::AST::Table.new(table_type)
 
     # Add a passive element segment (should not be auto-initialized)
     mod.elements << Awsm::AST::Element.passive(
@@ -162,7 +159,6 @@ describe "Element Segment Initialization" do
       Awsm::Types::ResultType.new([] of Awsm::Types::ValueType)
     )
     mod.types << func_type
-    mod.function_types << 0_u32
     mod.functions << Awsm::AST::Function.new(
       0_u32,
       [] of Awsm::Types::ValueType,
@@ -174,7 +170,7 @@ describe "Element Segment Initialization" do
       Awsm::Types::Limits.new(10_u32),
       Awsm::Types::ValueType::FuncRef
     )
-    mod.tables << table_type
+    mod.tables << Awsm::AST::Table.new(table_type)
 
     # Add a declarative element segment (should not be initialized)
     mod.elements << Awsm::AST::Element.declarative(
@@ -189,5 +185,20 @@ describe "Element Segment Initialization" do
     # Table should remain empty (declarative element not copied)
     table = store.table(0_u32)
     table.get(0_u32).should be_nil
+  end
+
+  it "fills tables with the value of their initializer" do
+    mod = Awsm::AST::Module.new
+    mod.types << Awsm::Types::FuncType.new([] of Awsm::Types::ValueType, [] of Awsm::Types::ValueType)
+    2.times { mod.functions << Awsm::AST::Function.new(0_u32, [] of Awsm::Types::ValueType, [] of Awsm::AST::Instruction) }
+    limits = Awsm::Types::Limits.new(3_u32)
+    [Awsm::AST::RefFuncInstruction.new(1_u32), Awsm::AST::RefNullInstruction.new(Awsm::Types::HeapType.abstract(:func))].each do |init|
+      mod.tables << Awsm::AST::Table.new(Awsm::Types::TableType.new(limits, Awsm::Types::ValueType::FuncRef), [init] of Awsm::AST::Instruction)
+    end
+
+    store = Awsm::Runtime::Store.new
+    Awsm::Runtime::ModuleInstance.new(store, mod, Awsm::Runtime::Linker.new)
+    (0_u32..2_u32).map { |index| store.table(0_u32).get(index) }.should eq([1, 1, 1])
+    (0_u32..2_u32).map { |index| store.table(1_u32).get(index) }.should eq([nil, nil, nil])
   end
 end

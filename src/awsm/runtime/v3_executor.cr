@@ -53,7 +53,7 @@ module Awsm::Runtime
       raise Error::Trap.new("uninitialized element") if func_addr.nil?
 
       func = @store.function(func_addr)
-      expected_type = @current_module.try { |m| m.types[instr.type_idx]? } || @store.type(instr.type_idx)
+      expected_type = @current_module.try { |m| m.types[instr.type_idx]?.try(&.func_type?) } || @store.type(instr.type_idx)
       unless func.type == expected_type
         raise Error::Trap.new("indirect call type mismatch")
       end
@@ -139,7 +139,7 @@ module Awsm::Runtime
 
     # --- Typed Function References (Wasm 3.0) ---
 
-    private def execute_br_on_null(instr : AST::BrOnNullInstruction) : Nil
+    private def execute_br_on_null(instr : AST::BrInstruction) : Nil
       val = @operand_stack.pop
       if instr.opcode.br_on_null?
         if val.is_null_ref?
@@ -266,8 +266,6 @@ module Awsm::Runtime
       case st
       when Types::PackedType
         Value.i32(0)
-      when Types::RefType
-        Value.null_ref
       when Types::ValueType
         default_value(st)
       else
@@ -316,7 +314,7 @@ module Awsm::Runtime
 
     private def execute_gc_type(instr : AST::GcTypeInstruction) : Nil
       mod = @current_module || raise Error::Trap.new("No active module for GC type lookup")
-      sub_type = mod.sub_types[instr.type_idx]? || raise Error::Trap.new("Invalid GC type index: #{instr.type_idx}")
+      sub_type = mod.types[instr.type_idx]? || raise Error::Trap.new("Invalid GC type index: #{instr.type_idx}")
 
       case instr.gc_opcode
       when .struct_new?
@@ -379,7 +377,7 @@ module Awsm::Runtime
 
     private def execute_gc_struct_field(instr : AST::GcStructFieldInstruction) : Nil
       mod = @current_module || raise Error::Trap.new("No active module for GC struct")
-      sub_type = mod.sub_types[instr.type_idx]?
+      sub_type = mod.types[instr.type_idx]?
       st = sub_type.try(&.struct_type?)
 
       case instr.gc_opcode
@@ -445,7 +443,7 @@ module Awsm::Runtime
 
     private def execute_gc_array_seg(instr : AST::GcArraySegInstruction) : Nil
       mod = @current_module || raise Error::Trap.new("No active module for GC array segment")
-      sub_type = mod.sub_types[instr.type_idx]?
+      sub_type = mod.types[instr.type_idx]?
       at = sub_type.try(&.array_type?) || raise Error::Trap.new("Type #{instr.type_idx} is not an array")
       elem_storage = at.element.storage_type
 
@@ -595,7 +593,7 @@ module Awsm::Runtime
         cur = queue.pop
         next if visited.includes?(cur)
         visited << cur
-        if st = mod.sub_types[cur]?
+        if st = mod.types[cur]?
           st.super_types.each do |sup|
             return true if sup == target_idx
             queue << sup
@@ -619,7 +617,7 @@ module Awsm::Runtime
 
     private def execute_gc_br_on_cast(instr : AST::GcBrOnCastInstruction) : Nil
       val = @operand_stack.pop
-      matched = ref_matches_heap_type?(val, instr.target_type, instr.target_nullable?)
+      matched = ref_matches_heap_type?(val, instr.target_type.heap_type, instr.target_type.nullable?)
       @operand_stack.push(val)
       if instr.gc_opcode.br_on_cast?
         perform_branch(instr.label_idx) if matched

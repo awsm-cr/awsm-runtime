@@ -33,7 +33,6 @@ describe "Start Function Support" do
         ).as(Awsm::AST::Instruction),
       ]
     )
-    mod.function_types << 0_u32
     mod.functions << func
 
     # Set function 0 as the start function
@@ -103,8 +102,6 @@ describe "Start Function Support" do
       ]
     )
 
-    mod.function_types << 0_u32
-    mod.function_types << 0_u32
     mod.functions << func0
     mod.functions << func1
 

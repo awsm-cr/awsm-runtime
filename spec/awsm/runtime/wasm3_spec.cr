@@ -12,8 +12,6 @@ describe "WebAssembly 3.0 Core Proposals" do
         [Awsm::Types::ValueType::I32]
       )
       mod.types << func_type
-      mod.sub_types << Awsm::Types::SubType.new(func_type)
-      mod.function_types << 0_u32
 
       body = [
         Awsm::AST::VarInstruction.new(Awsm::AST::Opcode::LocalGet, 0_u32),
@@ -59,10 +57,7 @@ describe "WebAssembly 3.0 Core Proposals" do
       ft_inc = Awsm::Types::FuncType.new([Awsm::Types::ValueType::I32], [Awsm::Types::ValueType::I32])
       ft_main = Awsm::Types::FuncType.new([Awsm::Types::ValueType::I32], [Awsm::Types::ValueType::I32])
       mod.types << ft_inc
-      mod.sub_types << Awsm::Types::SubType.new(ft_inc)
       mod.types << ft_main
-      mod.sub_types << Awsm::Types::SubType.new(ft_main)
-      mod.function_types << 0_u32 << 1_u32
 
       # func 0: inc(x) = x + 1
       mod.functions << Awsm::AST::Function.new(0_u32, [] of Awsm::Types::ValueType, [
@@ -79,6 +74,10 @@ describe "WebAssembly 3.0 Core Proposals" do
         Awsm::AST::CallRefInstruction.new(0_u32),
       ] of Awsm::AST::Instruction)
 
+      # Bodies may only refer to functions that are declared elsewhere.
+      mod.elements << Awsm::AST::Element.declarative(Awsm::Types::ValueType::FuncRef, [
+        [Awsm::AST::RefFuncInstruction.new(0_u32)] of Awsm::AST::Instruction,
+      ])
       mod.exports << Awsm::AST::Export.new("apply_inc", Awsm::Types::ExternalKind::Function, 1_u32)
 
       Awsm::Validation::Validator.validate(mod)
@@ -97,9 +96,7 @@ describe "WebAssembly 3.0 Core Proposals" do
       ft_tag = Awsm::Types::FuncType.new([Awsm::Types::ValueType::I32], [] of Awsm::Types::ValueType)
       ft_main = Awsm::Types::FuncType.new([] of Awsm::Types::ValueType, [Awsm::Types::ValueType::I32])
       mod.types << ft_tag << ft_main
-      mod.sub_types << Awsm::Types::SubType.new(ft_tag) << Awsm::Types::SubType.new(ft_main)
       mod.tags << Awsm::Types::TagType.new(0_u32)
-      mod.function_types << 1_u32
 
       # block (result i32)
       #   try_table (catch 0 0)
@@ -141,10 +138,8 @@ describe "WebAssembly 3.0 Core Proposals" do
       mod = Awsm::AST::Module.new
       ft = Awsm::Types::FuncType.new([] of Awsm::Types::ValueType, [Awsm::Types::ValueType::I32])
       mod.types << ft
-      mod.sub_types << Awsm::Types::SubType.new(ft)
       mod.memories << Awsm::Types::MemType.new(Awsm::Types::Limits.new(1_u64, 4_u64, memory64: true))
       mod.memories << Awsm::Types::MemType.new(Awsm::Types::Limits.new(1_u64, 4_u64, memory64: false))
-      mod.function_types << 0_u32
 
       body = [
         # Store 100 at addr 0 in memory 0 (memory64 -> i64 addr)
@@ -190,12 +185,10 @@ describe "WebAssembly 3.0 Core Proposals" do
       # type 3: func () -> i32
       ft = Awsm::Types::FuncType.new([] of Awsm::Types::ValueType, [Awsm::Types::ValueType::I32])
 
-      mod.sub_types << Awsm::Types::SubType.new(base_struct, is_final: false)
-      mod.sub_types << Awsm::Types::SubType.new(sub_struct, is_final: true, super_types: [0_u32])
-      mod.sub_types << Awsm::Types::SubType.new(arr_type, is_final: true)
-      mod.sub_types << Awsm::Types::SubType.new(ft, is_final: true)
-      mod.types << ft << ft << ft << ft
-      mod.function_types << 3_u32
+      mod.types << Awsm::Types::SubType.new(base_struct, final: false)
+      mod.types << Awsm::Types::SubType.new(sub_struct, final: true, super_types: [0_u32])
+      mod.types << Awsm::Types::SubType.new(arr_type, final: true)
+      mod.types << ft
 
       body = [
         # Create sub_struct(10, 20), test subtype of type 0 (should be 1), read field 0 + field 1
@@ -232,7 +225,7 @@ describe "WebAssembly 3.0 Core Proposals" do
 
       mod.functions << Awsm::AST::Function.new(
         3_u32,
-        [Awsm::Types::ValueType::StructRef, Awsm::Types::ValueType::ArrayRef],
+        [Awsm::Types::ValueType.ref(1_u32), Awsm::Types::ValueType.ref(2_u32)],
         body
       )
       mod.exports << Awsm::AST::Export.new("gc_test", Awsm::Types::ExternalKind::Function, 0_u32)
@@ -250,8 +243,6 @@ describe "WebAssembly 3.0 Core Proposals" do
       mod = Awsm::AST::Module.new
       ft = Awsm::Types::FuncType.new([] of Awsm::Types::ValueType, [Awsm::Types::ValueType::I32])
       mod.types << ft
-      mod.sub_types << Awsm::Types::SubType.new(ft)
-      mod.function_types << 0_u32
 
       body = [
         Awsm::AST::I32ConstInstruction.new(10),

@@ -137,6 +137,9 @@ module Awsm::Runtime
       # Instantiate globals
       instantiate_globals
 
+      # Fill tables, which may refer to globals
+      initialize_tables
+
       # Instantiate tags (Wasm 3.0 Exception Handling)
       instantiate_tags
 
@@ -155,13 +158,13 @@ module Awsm::Runtime
 
     private def instantiate_types
       @module.types.each do |type|
-        @store.add_type(type)
+        type.func_type?.try { |func_type| @store.add_type(func_type) }
       end
     end
 
     private def instantiate_tags
       @module.tags.each do |tag_type|
-        func_type = @module.types[tag_type.type_idx]? || Types::FuncType.new(Types::ResultType.empty, Types::ResultType.empty)
+        func_type = @module.types.func_type(tag_type.type_idx)
         @tag_addrs << @store.add_tag(TagInstance.new(func_type))
       end
     end
@@ -212,8 +215,7 @@ module Awsm::Runtime
       end
 
       @module.functions.each_with_index do |func, idx|
-        type_idx = @module.function_types[idx]
-        func_type = @module.types[type_idx]
+        func_type = @module.types.func_type(func.type_idx)
         name = func_names[idx.to_u32]?
         wasm_func = Store::WasmFunction.new(func_type, func, name)
         wasm_func.owner = self
@@ -223,8 +225,8 @@ module Awsm::Runtime
     end
 
     private def instantiate_tables
-      @module.tables.each do |table_type|
-        table = Store::TableInstance.new(table_type)
+      @module.tables.each do |definition|
+        table = Store::TableInstance.new(definition.table_type)
         @table_addrs << @store.add_table(table)
       end
     end
@@ -250,6 +252,28 @@ module Awsm::Runtime
         initial_value = executor.operand_stack.pop
         global_inst = Store::GlobalInstance.new(global.global_type, initial_value)
         @global_addrs << @store.add_global(global_inst)
+      end
+    end
+
+    # Fills the module's own tables with the value of their initializers.
+    private def initialize_tables
+      return unless @module.tables.any?(&.init)
+      executor = Executor.new(@store)
+      executor.set_instance_addrs(memory_addrs: @memory_addrs, table_addrs: @table_addrs, function_addrs: @function_addrs, current_module: @module)
+
+      first = @table_addrs.size - @module.tables.size
+      @module.tables.each_with_index do |definition, index|
+        next unless init = definition.init
+        executor.execute_function_body(init)
+        value = executor.operand_stack.pop
+        element = case value.kind
+                  when .func_ref?   then value.as_func_ref
+                  when .extern_ref? then value.as_extern_ref
+                  else
+                    raise Error::RuntimeError.new("Tables of #{definition.table_type.elem_type} are not supported")
+                  end
+        table = @store.table(@table_addrs[first + index])
+        table.size.times { |position| table.set(position, element) }
       end
     end
 
