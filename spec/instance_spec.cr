@@ -42,6 +42,38 @@ describe R::ModuleInstance do
     1_000.times { |i| instantiate(%[(module (func (export "f") (result i32) (i32.const #{i})))]).call("f").should eq [V.i32(i)] }
   end
 
+  it "keeps objects alive that only globals, tables or other objects refer to" do
+    instances = Array.new(50) do
+      instantiate(<<-WAT)
+        (module (type $s (struct (field (mut i32)))) (type $a (array (mut (ref null $s))))
+          (global $g (ref $s) (struct.new $s (i32.const 1)))
+          (global $m (mut (ref null $s)) (ref.null $s))
+          (global $a (ref $a) (array.new $a (struct.new $s (i32.const 3)) (i32.const 2)))
+          (table $t 1 (ref null $s))
+          (elem $e (ref $s) (struct.new $s (i32.const 5)))
+          (func (export "set")
+            (global.set $m (struct.new $s (i32.const 2)))
+            (table.set $t (i32.const 0) (struct.new $s (i32.const 4))))
+          (func (export "sum") (result i32)
+            (i32.add (struct.get $s 0 (global.get $g))
+              (i32.add (struct.get $s 0 (global.get $m))
+                (i32.add (struct.get $s 0 (array.get $a (global.get $a) (i32.const 1)))
+                  (struct.get $s 0 (table.get $t (i32.const 0)))))))
+          (func (export "segment") (result i32)
+            (table.init $t $e (i32.const 0) (i32.const 0) (i32.const 1))
+            (struct.get $s 0 (table.get $t (i32.const 0))))
+          (func (export "garbage") (local $i i32)
+            (loop (drop (struct.new $s (i32.const 99)))
+              (br_if 0 (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 20000))))))
+        WAT
+    end
+    instances.each(&.call("set"))
+    GC.collect
+    instances.each(&.call("garbage"))
+    instances.each(&.call("sum").should eq [V.i32(10)])
+    instances.each(&.call("segment").should eq [V.i32(5)])
+  end
+
   TIERS.each do |tier|
     it "reports the calls that led to a trap (#{tier})" do
       instance = instantiate(%[(module (func (export "f") nop call 1) (func call 2) (func nop nop unreachable))], tier: tier)

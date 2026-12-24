@@ -24,7 +24,9 @@ module Awsm::Runtime
 
     # :nodoc:
     def initialize(@type : Types::GlobalType, @types : Types::ResolvedTypes?, @infos : TypeInfos)
-      @cell = Pointer(Abi::Global).malloc(1)
+      # `Pointer.malloc` would return memory that is not scanned for references,
+      # because the struct has no pointers.
+      @cell = GC.malloc(sizeof(Abi::Global)).as(Abi::Global*)
     end
 
     def value : Value

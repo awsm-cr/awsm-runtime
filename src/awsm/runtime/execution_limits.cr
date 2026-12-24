@@ -1,6 +1,9 @@
 module Awsm::Runtime
   # Bounds on what an instance may use.
   #
+  # Structs and arrays have no limit of their own, except that a single array may
+  # not exceed 1 GiB. Limit instructions to bound how many a guest can allocate.
+  #
   # ```
   # limits = Awsm::Runtime::ExecutionLimits.new(max_instructions: 1_000_000)
   # ```
