@@ -40,7 +40,7 @@ module Awsm::Runtime
 
     # Validates and compiles *mod*, then instantiates it.
     def self.new(store : Store, mod : AST::Module, linker : Linker = Linker.new, limits : ExecutionLimits = ExecutionLimits.default) : ModuleInstance
-      new(store, CompiledModule.new(mod), linker, limits)
+      new(store, store.compile(limits) { CompiledModule.new(mod) }, linker, limits)
     end
 
     # Instantiates a module with imports from *linker* and runs its start
@@ -48,7 +48,8 @@ module Awsm::Runtime
     #
     # Raises `Error::ImportError` if an import is missing or does not match,
     # `Error::Trap` if a segment does not fit or the start function traps, and
-    # `Error::RuntimeError` if the module needs more than *limits* allow.
+    # `Error::RuntimeError` or `Error::WorkLimitExceeded` if the module needs more
+    # than *limits* allow.
     def initialize(@store : Store, @compiled : CompiledModule, linker : Linker = Linker.new, @limits : ExecutionLimits = ExecutionLimits.default)
       @code = @compiled.code(metered: !@limits.max_instructions.nil?)
       mod = @compiled.module
@@ -60,11 +61,14 @@ module Awsm::Runtime
       @raw.value.owner = Pointer(Void).new(object_id)
       @types.each_with_index { |type, i| slot(@layout.types, i).value = @store.infos[type].as(Void*) }
       @store.synchronize do
-        import(mod, linker)
-        define(mod)
-        mod.exports.each { |export| @exports[export.name] = entity(export) }
-        initialize_tables(mod)
-        initialize_memories(mod)
+        @store.compile(@limits) do
+          Work.spend(mod.imports.size + mod.functions.size + mod.exports.size + mod.data.size)
+          import(mod, linker)
+          define(mod)
+          mod.exports.each { |export| @exports[export.name] = entity(export) }
+          initialize_tables(mod)
+          initialize_memories(mod)
+        end
         mod.start.try { |index| function(index).call }
       end
     end
@@ -221,6 +225,7 @@ module Awsm::Runtime
         next unless segment.mode.active?
         memory = segment.mem_idx || 0_u32
         offset = evaluate(segment.offset.not_nil!, @memories[memory].type.index_type)
+        Work.spend(segment.init.size // 64)
         Bulk.memory_init(self, memory, i.to_u32, offset, 0_u64, segment.init.size.to_u64)
         @data[i] = Bytes.empty
       end
@@ -234,6 +239,7 @@ module Awsm::Runtime
 
     # Evaluates a constant expression to *result*, which has room for a vector.
     private def evaluate(body : AST::Expression, type : Types::ValueType, result : UInt64*) : Nil
+      Work.spend(1)
       if body.size == 1
         case inst = body[0]
         when AST::I32ConstInstruction then return result.value = inst.value.to_u32!.to_u64

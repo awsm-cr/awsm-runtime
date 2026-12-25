@@ -7,7 +7,7 @@ Runs WebAssembly 3.0 modules in pure Crystal. All code is compiled to machine co
 This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](https://github.com/awsm-cr/awsm-wasm) or [`awsm-wat`](https://github.com/awsm-cr/awsm-wat), or use [`awsm`](https://github.com/awsm-cr/awsm), which has everything including WASI.
 
 - Passes the complete [official testsuite](https://github.com/awsm-cr/awsm/tree/main/conformance), which CI runs with every change.
-- Limits instructions, stack, memories, tables and garbage collected objects, each and in total for a store.
+- Limits instructions, work of compiling, stack, memories, tables and garbage collected objects, each and in total for a store.
 - Host functions can block: only the calling fiber waits.
 - Supports the threads proposal: shared memories, atomic instructions, and waiting for them.
 - Garbage collected objects are managed by Crystal's own collector.
@@ -90,7 +90,7 @@ puts memory.read(Int32, 0) # 8
 
 `memory.atomic.wait32` and `wait64` only block the fiber. They end when another instance notifies the address, whatever store or thread it is in, after their timeout, or when `Store#interrupt` is called. With `max_instructions`, waiting costs one instruction per nanosecond, so it cannot take forever.
 
-To limit the memory of all threads of a program together, make their stores with `Store#sibling`. [`awsm-wasi`](https://github.com/awsm-cr/awsm-wasi#threads) starts threads for programs that use `wasi-threads`.
+To limit the memory and the compiling of all threads of a program together, make their stores with `Store#sibling`. [`awsm-wasi`](https://github.com/awsm-cr/awsm-wasi#threads) starts threads for programs that use `wasi-threads`.
 
 ### Errors
 
@@ -100,6 +100,7 @@ To limit the memory of all threads of a program together, make their stores with
 | `Awsm::Error::ImportError` | an import is missing or has the wrong type |
 | `Awsm::Error::Trap` | the guest traps; `frames` tells where |
 | `Awsm::Runtime::GasExhausted` | a call exceeds `max_instructions` |
+| `Awsm::Error::WorkLimitExceeded` | instantiating, or compiling a function that is called for the first time, exceeds `max_compile_work` |
 | `Awsm::Runtime::Interrupted` | `Store#interrupt` was called, for example after a timeout |
 | `Awsm::Runtime::WasmException` | the guest throws and does not catch |
 

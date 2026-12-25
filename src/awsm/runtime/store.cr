@@ -31,6 +31,8 @@ module Awsm::Runtime
     getter interruption = Channel(Nil).new
 
     @interrupted = Atomic(Bool).new(false)
+    # Stops compiling for this store only.
+    @compilation = WorkLimit.new
 
     # :nodoc:
     # Counts memories and tables, together with those of `#sibling`s.
@@ -38,10 +40,11 @@ module Awsm::Runtime
 
     # Creates a store that shares nothing with others.
     def self.new : Store
-      new(Space.new)
+      new(Space.new, WorkLimit.new)
     end
 
-    protected def initialize(@space : Space)
+    # *compile_work* counts what is compiled for siblings, too.
+    protected def initialize(@space : Space, @compile_work : WorkLimit)
       @object_memory = ObjectMemory.new(@infos)
       # Generated code loads the bounds of the first memory of whatever
       # instance it enters, so there must be one.
@@ -53,7 +56,8 @@ module Awsm::Runtime
     # `Interrupted`. Can be called from any fiber or thread.
     #
     # Running code notices when it lets other fibers run, which it does regularly,
-    # and code in `memory.atomic.wait32` or `wait64` notices at once.
+    # and code in `memory.atomic.wait32` or `wait64` notices at once. So does the
+    # compiler, which may run when a function is first called.
     # Host functions are not interrupted, only the code that called them.
     #
     # ```
@@ -65,13 +69,24 @@ module Awsm::Runtime
     # ```
     def interrupt : Nil
       @interrupted.set(true)
+      @compilation.interrupt
       @interruption.close
     end
 
     # A store for another thread of the same program. `ExecutionLimits#max_total_memory`
-    # applies to all siblings together. Interrupting one does not interrupt others.
+    # and `#max_compile_work` apply to all siblings together. Interrupting one does
+    # not interrupt others.
     def sibling : Store
-      Store.new(@space)
+      Store.new(@space, @compile_work)
+    end
+
+    # :nodoc:
+    # Runs a block that compiles for an instance with *limits*. Other fibers may
+    # run in the store meanwhile.
+    def compile(limits : ExecutionLimits, & : -> T) : T forall T
+      @compile_work.apply(limits.max_compile_work) { @compilation.apply { yield } }
+    rescue error : Error::WorkInterrupted
+      raise interrupted? ? Interrupted.new : error
     end
 
     # Whether `#interrupt` was called.

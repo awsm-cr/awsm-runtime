@@ -69,7 +69,8 @@ module Awsm::Runtime
 
     COMPILE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
-      instance.function_pointer(index.to_u32).value.code = instance.code.compile(index.to_i32)
+      code = instance.code.compiled?(index.to_i32) || instance.store.compile(instance.limits) { instance.code.compile(index.to_i32) }
+      instance.function_pointer(index.to_u32).value.code = code
 rescue error
   context.value.owner.as(Activation).fail(error)
   Pointer(Void).null
@@ -81,7 +82,7 @@ rescue error
       # Whatever happens, this need not be tried again soon.
       function.value.countdown = Int32::MAX
       begin
-        function.value.code = instance.code.optimize(index.to_i32)
+        function.value.code = instance.store.compile(instance.limits) { instance.code.optimize(index.to_i32) }
       rescue
         # The baseline code keeps working.
       end
