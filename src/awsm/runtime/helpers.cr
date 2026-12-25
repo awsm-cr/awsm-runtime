@@ -221,7 +221,7 @@ rescue error
     helper Throw, status: 1 do
       tag = instance.tags[immediate]
       size = JIT::Layout.size(tag.type.params)
-      exception = Exceptions.allocate(tag, size)
+      exception = Exceptions.allocate(tag, size, instance.limits.max_object_memory)
       (exception + 1).as(UInt64*).copy_from(slots, size)
       activation.throw(exception)
     end

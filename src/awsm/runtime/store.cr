@@ -1,5 +1,6 @@
 require "sync/rw_lock"
 require "./type_info"
+require "./object_memory"
 
 module Awsm::Runtime
   # Everything that a group of instances may share. References and functions can
@@ -10,12 +11,15 @@ module Awsm::Runtime
     # :nodoc:
     getter infos = TypeInfos.new
     # :nodoc:
+    getter object_memory : ObjectMemory
+    # :nodoc:
     # Instance that host functions belong to.
     getter host_instance : Abi::Instance*
 
     @interrupted = Atomic(Bool).new(false)
 
     def initialize
+      @object_memory = ObjectMemory.new(@infos)
       # Generated code loads the bounds of the first memory of whatever
       # instance it enters, so there must be one.
       @host_instance = Pointer(Abi::Instance).malloc(1)

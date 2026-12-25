@@ -12,7 +12,7 @@ module Awsm::Runtime
     NONE = new
 
     # Type of all exceptions.
-    EXCEPTION = allocate(JIT::ObjectKind::Exception, UInt64::MAX, [] of Abi::TypeInfo*)
+    getter exception : Abi::TypeInfo* = TypeInfos.allocate(JIT::ObjectKind::Exception, UInt64::MAX, [] of Abi::TypeInfo*)
 
     def [](type : Types::CanonicalType) : Abi::TypeInfo*
       known = @lock.read { @infos[type.id]? }
@@ -31,6 +31,13 @@ module Awsm::Runtime
         @infos[type.id] = TypeInfos.allocate(kind, type.id.to_u64, supertypes) if @infos[type.id].null?
         @infos[type.id]
       end
+    end
+
+    # Addresses of all types so far.
+    def addresses : Set(UInt64)
+      addresses = Set{@exception.address}
+      @lock.read { @infos.each { |info| addresses << info.address unless info.null? } }
+      addresses
     end
 
     protected def self.allocate(kind, id, supertypes) : Abi::TypeInfo*

@@ -66,6 +66,77 @@ describe R::ExecutionLimits do
     R::ExecutionLimits.new(max_array_size: UInt64::MAX).max_array_size.should eq 1 << 30
   end
 
+  describe "for the memory of objects" do
+    limits = R::ExecutionLimits.new(max_object_memory: 8_u64 << 20)
+    exhausted = "out of garbage collected memory"
+
+    it "stops guests that keep everything" do
+      instance = instantiate(<<-WAT, limits)
+        (module
+          (type $node (struct (field (ref null $node)) (field i64)))
+          (type $bytes (array i8))
+          (tag $e (param i64))
+          (table $exceptions 1000000 exnref)
+          (table $arrays 1000 (ref null $bytes))
+          (func (export "list") (local $list (ref null $node))
+            (loop (local.set $list (struct.new $node (local.get $list) (i64.const 1))) (br 0)))
+          (func (export "arrays") (local $i i32)
+            (loop
+              (table.set $arrays (local.get $i) (array.new_default $bytes (i32.const 100000)))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br 0)))
+          (func (export "exceptions") (local $i i32)
+            (loop $l
+              (table.set $exceptions (local.get $i)
+                (block $h (result exnref) (try_table (catch_all_ref $h) (throw $e (i64.const 1))) (unreachable)))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $l))))
+        WAT
+      {"list", "arrays", "exceptions"}.each { |name| expect_trap(exhausted) { instance.call(name) } }
+    end
+
+    it "does not stop guests that let go" do
+      instance = instantiate(<<-WAT, limits)
+        (module (type $bytes (array i8)) (type $s (struct (field i64)))
+          (func (export "f") (local $i i32)
+            (loop
+              (drop (array.new_default $bytes (i32.const 100000)))
+              (drop (struct.new $s (i64.const 1)))
+              (br_if 0 (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 2000))))))
+        WAT
+      instance.call("f").should be_empty
+    end
+
+    it "is shared by the instances of a store, and no others" do
+      wat = <<-WAT
+        (module (type $bytes (array i8)) (table 100 (ref null $bytes))
+          (func (export "keep") (param i32) (table.set (local.get 0) (array.new_default $bytes (i32.const 1000000)))))
+        WAT
+      store = R::Store.new
+      first, second = instantiate(wat, limits, store), instantiate(wat, limits, store)
+      5.times { |i| first.call("keep", [V.i32(i)]) }
+      other = instantiate(wat, limits)
+      5.times { |i| other.call("keep", [V.i32(i)]) }
+      expect_trap(exhausted) { 5.times { |i| second.call("keep", [V.i32(i)]) } }
+    end
+
+    it "includes exceptions of the host" do
+      store, linker = R::Store.new, R::Linker.new
+      tag = R::Tag.new(store, Awsm::Types::FuncType.new([Awsm::Types::ValueType::I64], [] of Awsm::Types::ValueType))
+      linker.define("h", "e", tag)
+      linker.define_host_function("h", "throw", NOTHING) { raise R::WasmException.new(tag, [V.i64(1)]) }
+      instance = instantiate(<<-WAT, R::ExecutionLimits.new(max_object_memory: 1_u64 << 20), store, linker)
+        (module (import "h" "throw" (func $throw)) (table 1000000 exnref)
+          (func (export "f") (local $i i32)
+            (loop $l
+              (table.set (local.get $i) (block $h (result exnref) (try_table (catch_all_ref $h) (call $throw)) (unreachable)))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $l))))
+        WAT
+      expect_trap(exhausted) { instance.call("f") }
+    end
+  end
+
   it "bounds memories and tables" do
     limits = R::ExecutionLimits.new(max_memory_pages: 2_u64, max_table_elements: 5_u64)
     instance = instantiate(<<-WAT, limits)

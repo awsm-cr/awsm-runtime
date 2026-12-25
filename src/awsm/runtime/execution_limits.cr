@@ -1,9 +1,6 @@
 module Awsm::Runtime
   # Bounds on what an instance may use.
   #
-  # There is no limit for all structs and arrays together, only for the size of each
-  # array. Limit instructions as well to bound how many a guest can allocate.
-  #
   # ```
   # limits = Awsm::Runtime::ExecutionLimits.new(max_instructions: 1_000_000)
   # ```
@@ -27,22 +24,29 @@ module Awsm::Runtime
     # larger one traps. More than 1 GiB is never allowed.
     getter max_array_size : UInt64
 
+    # Bytes that all structs, arrays and exceptions of the store may take together
+    # when the instance creates another. Exceeding that traps, and so may using
+    # more than seven eighths of it.
+    getter max_object_memory : UInt64
+
     def initialize(@max_instructions : UInt64? = nil, @max_stack_size : UInt32 = 1024_u32 * 1024,
                    @max_memory_pages : UInt64 = 65536_u64, @max_table_elements : UInt64 = 10_000_000_u64,
-                   max_array_size : UInt64 = Objects::MAX_SIZE)
+                   max_array_size : UInt64 = Objects::MAX_SIZE, @max_object_memory : UInt64 = 4_u64 << 30)
       @max_array_size = Math.min(max_array_size, Objects::MAX_SIZE)
     end
 
-    # No instruction limit, and memories and tables up to 4 GiB and ten million
-    # elements, and arrays up to 1 GiB.
+    # No instruction limit, memories up to 4 GiB, tables up to ten million elements,
+    # arrays up to 1 GiB, and 4 GiB for all objects.
     def self.default : ExecutionLimits
       new
     end
 
     # Limits for code that is not trusted to finish: 100 million instructions,
-    # 64 MiB per memory, ten thousand elements per table and 1 MiB per array.
+    # 64 MiB per memory and for all objects, ten thousand elements per table and
+    # 1 MiB per array.
     def self.strict : ExecutionLimits
-      new(max_instructions: 100_000_000_u64, max_memory_pages: 1024_u64, max_table_elements: 10_000_u64, max_array_size: 1_u64 << 20)
+      new(max_instructions: 100_000_000_u64, max_memory_pages: 1024_u64, max_table_elements: 10_000_u64, max_array_size: 1_u64 << 20,
+        max_object_memory: 64_u64 << 20)
     end
   end
 end

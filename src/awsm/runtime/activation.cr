@@ -51,7 +51,7 @@ module Awsm::Runtime
       size = Math.max(limits.max_stack_size, needed)
       ValueStack.use(size, needed) do |stack, base|
         Slots.write_all(base, args, type.params, function.types, function.store.infos)
-        metered(limits) { |meter| new(stack, base, size, meter, function.store).run(function.pointer) }
+        metered(limits) { |meter| new(stack, base, size, limits, meter, function.store).run(function.pointer) }
         Slots.read_all(base, type.results, function.types)
       end
     end
@@ -79,14 +79,15 @@ module Awsm::Runtime
 
     # Runs code that takes no arguments and leaves one word, in *instance*.
     def self.evaluate(code : Void*, instance : Abi::Instance*, & : UInt64* -> T) : T forall T
-      size = ExecutionLimits.default.max_stack_size
+      limits = ExecutionLimits.default
+      size = limits.max_stack_size
       ValueStack.use(size, 0_u32) do |stack, base|
-        new(stack, base, size, nil, nil).run(code, instance, Pointer(Abi::Function).null)
+        new(stack, base, size, limits, nil, nil).run(code, instance, Pointer(Abi::Function).null)
         yield base
       end
     end
 
-    protected def initialize(@stack : ValueStack, @base : UInt64*, size : UInt32, @meter : Meter?, @store : Store?)
+    protected def initialize(@stack : ValueStack, @base : UInt64*, size : UInt32, @limits : ExecutionLimits, @meter : Meter?, @store : Store?)
       @context = Pointer(Abi::Context).malloc(1)
       @context.value.table = Helpers.table
       @context.value.owner = Pointer(Void).new(object_id)
@@ -165,7 +166,11 @@ module Awsm::Runtime
     # WebAssembly can catch becomes its own.
     def fail(error : ::Exception) : Nil
       @error = error
-      @context.value.exception = error.is_a?(WasmException) ? Exceptions.allocate(error).as(Void*) : Pointer(Void).null
+      @context.value.exception = Pointer(Void).null
+      return unless error.is_a?(WasmException)
+      @context.value.exception = Exceptions.allocate(error, @limits.max_object_memory).as(Void*)
+    rescue trap : Error::Trap
+      @error = trap
     end
 
     # Records an exception thrown by WebAssembly.

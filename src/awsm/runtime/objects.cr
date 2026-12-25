@@ -17,12 +17,13 @@ module Awsm::Runtime
       element = instance.compiled.info.types.section.array_type(type).element
       bytes = size.to_u64 << JIT::Storage.of(element.storage_type).shift
       raise Error::Trap.new("allocation size too large") if bytes > instance.limits.max_array_size
-      array = allocate(instance, type, sizeof(Abi::ArrayObject) + bytes, element.storage_type.as?(Types::ValueType).try(&.ref_type) != nil).as(Abi::ArrayObject*)
+      array = allocate(instance, type, bytes + sizeof(Abi::ArrayObject), element.storage_type.as?(Types::ValueType).try(&.ref_type) != nil).as(Abi::ArrayObject*)
       array.value.size = size
       array
     end
 
     private def self.allocate(instance, type, size, references) : Void*
+      instance.store.object_memory.reserve(size, instance.limits.max_object_memory)
       # The type is kept alive by the store.
       object = references ? GC.malloc(size) : GC.malloc_atomic(size).tap { |memory| memory.as(UInt8*).clear(size) }
       object.as(Abi::ObjectHeader*).value.type = instance.type_info(type)
@@ -52,19 +53,21 @@ module Awsm::Runtime
 
   # :nodoc:
   module Exceptions
-    # Allocates an exception with room for *slots* values.
-    def self.allocate(tag : Tag, slots : Int32) : Abi::ExceptionObject*
-      object = GC.malloc(sizeof(Abi::ExceptionObject) + slots * 8).as(Abi::ExceptionObject*)
-      object.value.type = TypeInfos::EXCEPTION
+    # Allocates an exception with room for *slots* values, if *limit* allows it.
+    def self.allocate(tag : Tag, slots : Int32, limit : UInt64) : Abi::ExceptionObject*
+      size = sizeof(Abi::ExceptionObject).to_u64 + slots * 8
+      tag.store.object_memory.reserve(size, limit)
+      object = GC.malloc(size).as(Abi::ExceptionObject*)
+      object.value.type = tag.store.infos.exception
       object.value.tag = Pointer(Void).new(tag.object_id)
       object
     end
 
     # The exception that WebAssembly sees when the host raises *error*.
-    def self.allocate(error : WasmException) : Abi::ExceptionObject*
+    def self.allocate(error : WasmException, limit : UInt64) : Abi::ExceptionObject*
       tag = error.tag
       params = tag.type.params
-      object = allocate(tag, JIT::Layout.size(params))
+      object = allocate(tag, JIT::Layout.size(params), limit)
       Slots.write_all((object + 1).as(UInt64*), error.values, params, tag.types, tag.store.infos)
       object
     end
