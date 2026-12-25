@@ -89,7 +89,7 @@ module Awsm::Runtime
     private def remove(address : UInt64, waiter : Waiter) : Bool
       @lock.write do
         next false unless queue = @queues[address]?
-        found = !queue.delete(waiter).nil?
+        found = queue.delete(waiter)
         @queues.delete(address) if queue.empty?
         found
       end
