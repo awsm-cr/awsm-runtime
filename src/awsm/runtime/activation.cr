@@ -45,11 +45,12 @@ module Awsm::Runtime
     @maximum : UInt64
 
     def self.call(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
+      raise Interrupted.new if function.store.interrupted?
       type = function.type
       stack = ValueStack.acquire(Math.max(limits.max_stack_size, minimum_stack(type)))
       begin
         Slots.write_all(stack.base, args, type.params, function.types, function.store.infos)
-        metered(limits) { |meter| new(stack, meter).run(function.pointer) }
+        metered(limits) { |meter| new(stack, meter, function.store).run(function.pointer) }
         Slots.read_all(stack.base, type.results, function.types)
       ensure
         stack.release
@@ -81,14 +82,14 @@ module Awsm::Runtime
     def self.evaluate(code : Void*, instance : Abi::Instance*, & : UInt64* -> T) : T forall T
       stack = ValueStack.acquire(ExecutionLimits.default.max_stack_size)
       begin
-        new(stack, nil).run(code, instance, Pointer(Abi::Function).null)
+        new(stack, nil, nil).run(code, instance, Pointer(Abi::Function).null)
         yield stack.base
       ensure
         stack.release
       end
     end
 
-    protected def initialize(@stack : ValueStack, @meter : Meter?)
+    protected def initialize(@stack : ValueStack, @meter : Meter?, @store : Store?)
       @context = Pointer(Abi::Context).malloc(1)
       @context.value.table = Helpers.table
       @context.value.owner = Pointer(Void).new(object_id)
@@ -148,6 +149,7 @@ module Awsm::Runtime
       settle
       raise GasExhausted.new if @meter.try(&.empty?)
       Fiber.yield
+      raise Interrupted.new if @store.try(&.interrupted?)
       grant
     end
 

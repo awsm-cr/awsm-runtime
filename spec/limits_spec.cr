@@ -11,6 +11,28 @@ describe R::ExecutionLimits do
         end
       end
 
+      it "stops when the store is interrupted, and stays stopped" do
+        store = R::Store.new
+        instance = instantiate(%[(module (func (export "f") (loop (br 0))) (func (export "g")))], store: store, tier: tier)
+        other = instantiate(SPIN, R::ExecutionLimits.new(max_instructions: 1000_u64), tier: tier)
+        instance.call("g")
+        spawn { store.interrupt }
+        expect_raises(R::Interrupted, "interrupted") { instance.call("f") }
+        store.interrupted?.should be_true
+        expect_raises(R::Interrupted) { instance.call("g") }
+        expect_raises(R::GasExhausted) { other.call("f") }
+      end
+
+      it "cannot be kept from stopping by catching exceptions" do
+        store = R::Store.new
+        instance = instantiate(<<-WAT, store: store, tier: tier)
+          (module (func $spin (loop (br 0)))
+            (func (export "f") (loop $again (block $caught (try_table (catch_all $caught) (call $spin))) (br $again))))
+          WAT
+        spawn { store.interrupt }
+        expect_raises(R::Interrupted) { instance.call("f") }
+      end
+
       it "allows exactly as many instructions as given, for each call" do
         wat = %[(module (func (export "f") nop nop nop))]
         exact = instantiate(wat, R::ExecutionLimits.new(max_instructions: 4_u64), tier: tier)
@@ -33,6 +55,15 @@ describe R::ExecutionLimits do
         expect_raises(R::GasExhausted) { instance.not_nil!.call("f") }
       end
     end
+  end
+
+  it "bounds arrays" do
+    instance = instantiate(<<-WAT, R::ExecutionLimits.new(max_array_size: 100_u64))
+      (module (type $a (array i32)) (func (export "new") (param i32) (drop (array.new_default $a (local.get 0)))))
+      WAT
+    instance.call("new", [V.i32(25)])
+    expect_trap("allocation size too large") { instance.call("new", [V.i32(26)]) }
+    R::ExecutionLimits.new(max_array_size: UInt64::MAX).max_array_size.should eq 1 << 30
   end
 
   it "bounds memories and tables" do

@@ -3,7 +3,7 @@ module Awsm::Runtime
   #
   # Garbage collected structs and arrays.
   module Objects
-    # Largest array in bytes.
+    # Bytes that no array may exceed.
     MAX_SIZE = 1_u64 << 30
 
     # Allocates a struct whose fields are zero or null.
@@ -16,7 +16,7 @@ module Awsm::Runtime
     def self.array(instance : ModuleInstance, type : UInt32, size : UInt32) : Abi::ArrayObject*
       element = instance.compiled.info.types.section.array_type(type).element
       bytes = size.to_u64 << JIT::Storage.of(element.storage_type).shift
-      raise Error::Trap.new("allocation size too large") if bytes > MAX_SIZE
+      raise Error::Trap.new("allocation size too large") if bytes > instance.limits.max_array_size
       array = allocate(instance, type, sizeof(Abi::ArrayObject) + bytes, element.storage_type.as?(Types::ValueType).try(&.ref_type) != nil).as(Abi::ArrayObject*)
       array.value.size = size
       array

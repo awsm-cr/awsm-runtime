@@ -1,8 +1,8 @@
 module Awsm::Runtime
   # Bounds on what an instance may use.
   #
-  # Structs and arrays have no limit of their own, except that a single array may
-  # not exceed 1 GiB. Limit instructions to bound how many a guest can allocate.
+  # There is no limit for all structs and arrays together, only for the size of each
+  # array. Limit instructions as well to bound how many a guest can allocate.
   #
   # ```
   # limits = Awsm::Runtime::ExecutionLimits.new(max_instructions: 1_000_000)
@@ -22,20 +22,26 @@ module Awsm::Runtime
     # Elements that each table may have.
     getter max_table_elements : UInt64
 
+    # Bytes that the elements of one garbage collected array may take. Creating a
+    # larger one traps. More than 1 GiB is never allowed.
+    getter max_array_size : UInt64
+
     def initialize(@max_instructions : UInt64? = nil, @max_stack_size : UInt32 = 1024_u32 * 1024,
-                   @max_memory_pages : UInt64 = 65536_u64, @max_table_elements : UInt64 = 10_000_000_u64)
+                   @max_memory_pages : UInt64 = 65536_u64, @max_table_elements : UInt64 = 10_000_000_u64,
+                   max_array_size : UInt64 = Objects::MAX_SIZE)
+      @max_array_size = Math.min(max_array_size, Objects::MAX_SIZE)
     end
 
     # No instruction limit, and memories and tables up to 4 GiB and ten million
-    # elements.
+    # elements, and arrays up to 1 GiB.
     def self.default : ExecutionLimits
       new
     end
 
     # Limits for code that is not trusted to finish: 100 million instructions,
-    # 64 MiB per memory and ten thousand elements per table.
+    # 64 MiB per memory, ten thousand elements per table and 1 MiB per array.
     def self.strict : ExecutionLimits
-      new(max_instructions: 100_000_000_u64, max_memory_pages: 1024_u64, max_table_elements: 10_000_u64)
+      new(max_instructions: 100_000_000_u64, max_memory_pages: 1024_u64, max_table_elements: 10_000_u64, max_array_size: 1_u64 << 20)
     end
   end
 end

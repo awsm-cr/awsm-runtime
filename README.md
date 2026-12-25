@@ -61,6 +61,7 @@ To create many instances of a module, wrap it in a `CompiledModule` once. Its in
 | `Awsm::Error::ImportError` | an import is missing or has the wrong type |
 | `Awsm::Error::Trap` | the guest traps; `frames` tells where |
 | `Awsm::Runtime::GasExhausted` | a call exceeds `max_instructions` |
+| `Awsm::Runtime::Interrupted` | `Store#interrupt` was called, for example after a timeout |
 | `Awsm::Runtime::WasmException` | the guest throws and does not catch |
 
 Exceptions raised by host functions pass through the guest unchanged.

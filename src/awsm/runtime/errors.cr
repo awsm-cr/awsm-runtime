@@ -33,6 +33,13 @@ module Awsm
     end
   end
 
+  # Raised by calls into a store after `Store#interrupt`.
+  class Runtime::Interrupted < Error::Trap
+    def initialize
+      super("interrupted")
+    end
+  end
+
   # :nodoc:
   module Runtime::Traps
     # The trap for a code, with the message the specification uses.

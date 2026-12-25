@@ -13,11 +13,35 @@ module Awsm::Runtime
     # Instance that host functions belong to.
     getter host_instance : Abi::Instance*
 
+    @interrupted = Atomic(Bool).new(false)
+
     def initialize
       # Generated code loads the bounds of the first memory of whatever
       # instance it enters, so there must be one.
       @host_instance = Pointer(Abi::Instance).malloc(1)
       @host_instance.value.memory0 = Pointer(Abi::Memory).malloc(1)
+    end
+
+    # Stops WebAssembly in this store for good: running and later calls raise
+    # `Interrupted`. Can be called from any fiber or thread.
+    #
+    # Running code notices when it lets other fibers run, which it does regularly.
+    # Host functions are not interrupted, only the code that called them.
+    #
+    # ```
+    # spawn do
+    #   sleep 1.second
+    #   store.interrupt
+    # end
+    # instance.call("run") # raises Interrupted after a second
+    # ```
+    def interrupt : Nil
+      @interrupted.set(true)
+    end
+
+    # Whether `#interrupt` was called.
+    def interrupted? : Bool
+      @interrupted.get
     end
 
     # The function that a reference of this store refers to, or nil if it is null.
