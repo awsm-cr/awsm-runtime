@@ -93,7 +93,12 @@ module Awsm::Runtime
       # Growing by more may have failed before.
       @used = Math.max(@used, size)
       access = Asm::LibMap::PROT_READ | Asm::LibMap::PROT_WRITE
-      return false if Asm::LibMap.mprotect((@cell.value.base + old).as(Void*), size - old, access) != 0
+      added = (@cell.value.base + old).as(Void*)
+      if Asm::LibMap.mprotect(added, size - old, access) != 0
+        # Whatever is not part of the memory has to stay inaccessible.
+        Asm::LibMap.mprotect(added, size - old, Asm::LibMap::PROT_NONE)
+        return false
+      end
       # Whoever sees the new size, in generated code too, can use the pages.
       Atomic::Ops.store(size_pointer, size, :release, true)
       true

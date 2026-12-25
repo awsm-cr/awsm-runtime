@@ -96,6 +96,14 @@ rescue error
       activation.unwind(position.to_u32!, pc, frame) ? 1 : 0
     end
 
+    # Returns the position of the access at *pc*. The context has the quantum only if
+    # none of the saved *registers* does.
+    FAULT = ->(context : Abi::Context*, pc : UInt64, registers : UInt64*) do
+      position, quantum = JIT::ModuleCode.find_access(pc)
+      context.value.quantum = registers[quantum].to_i64! if quantum > 0
+      position.to_u64
+    end
+
     # Other threads may be calling the function.
     private def self.set_code(function : Abi::Function*, code : Void*) : Void*
       address = function.as(UInt8*) + offsetof(Abi::Function, @code)
@@ -341,7 +349,8 @@ rescue error
       {% for name, constant in HELPERS %}
         table[JIT::Helper::{{name}}.value] = {{constant}}.pointer
       {% end %}
-      JIT::Stub.each { |stub| table[stub.table_index] = JIT::Stubs.address(stub) }
+      JIT::Stub.each { |stub| table[stub.table_index] = JIT::Stubs.address(stub) unless stub.fault? }
+      table[JIT::Helper::Fault.value] = FAULT.pointer
       table
     end
   end
