@@ -99,6 +99,24 @@ describe R::ModuleInstance do
   end
 
   TIERS.each do |tier|
+    it "runs functions larger than what an instruction can reach across (#{tier})" do
+      step = "(local.set 0 (i64.xor (i64.mul (local.get 0) (i64.const 7)) (i64.rotl (i64.const 7) (local.get 0))))"
+      instance = instantiate(<<-WAT, tier: tier)
+        (module
+          (func (export "run") (param i64 i32) (result f64 v128 i64) (local f64 v128)
+            (local.set 2 (f64.const 3.14159))
+            (local.set 3 (v128.const i64x2 0x123456789ABCDEF0 0x7EDCBA9876543210))
+            (if (local.get 1) (then #{step * 60_000}))
+            (local.get 2) (local.get 3) (local.get 0)))
+        WAT
+      value = 5_u64
+      60_000.times { value = value &* 7 ^ 7_u64.rotate_left(value & 63) }
+      vector = instantiate(%[(module (func (export "v") (result v128) (v128.const i64x2 0x123456789ABCDEF0 0x7EDCBA9876543210)))]).call("v")
+      { {0, 5_u64}, {1, value} }.each do |enter, result|
+        instance.call("run", [V.i64(5), V.i32(enter)]).should eq [V.f64(3.14159), vector[0], V.i64(result.to_i64!)]
+      end
+    end
+
     it "reports the calls that led to a trap (#{tier})" do
       instance = instantiate(%[(module (func (export "f") nop call 1) (func call 2) (func nop nop unreachable))], tier: tier)
       trap = expect_trap("unreachable") { instance.call("f") }
