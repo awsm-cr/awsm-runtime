@@ -1,41 +1,89 @@
 module Awsm::Runtime
   # :nodoc:
   #
-  # Memory for the frames of generated code during one call from the host.
+  # Memory for the frames of generated code during one call from the host, and
+  # the calls that its host functions make in turn.
   #
   # Generated code may use it up to a soft limit, which grows on demand. Only
   # that part is ever touched, or scanned by the garbage collector.
   class ValueStack
     INITIAL = 32_u64 * 1024
 
+    # Unused stacks that keep their memory.
+    MAX_IDLE = 32
+
+    # What is left of a stack from *base*.
+    record Rest, stack : ValueStack, base : UInt64*
+
     # All stacks ever made, for the collector. It runs while other threads are
-    # stopped, so this cannot be protected by a lock.
+    # stopped, so this cannot be protected by a lock. For the same reason stacks
+    # are never removed, but used again.
     @@all = Atomic(ValueStack?).new(nil)
-    @@free = {} of UInt32 => Array(ValueStack)
+    # Unused stacks with memory, the most recently used last, and without.
+    @@idle = [] of ValueStack
+    @@empty = [] of ValueStack
     @@lock = Sync::RWLock.new
     @following : ValueStack?
 
-    getter base : UInt64*
+    getter size = 0_u32
+    getter base = Pointer(UInt64).null
     getter limit = 0_u64
     @in_use = false
 
-    # Takes an unused stack of *size* bytes.
-    def self.acquire(size : UInt32) : ValueStack
-      stack = @@lock.write { @@free[size]?.try(&.pop?) } || new(size)
-      stack.reset
+    # Yields a stack for a call that may use *size* bytes, and where to begin.
+    # The first *needed* bytes can be used at once.
+    #
+    # Calls from host functions continue on the stack of their caller. Besides
+    # saving time and memory, this keeps recursion through the host from making
+    # thousands of stacks: the collector avoids addresses that anything seems to
+    # refer to, and could not find room for large objects between them.
+    def self.use(size : UInt32, needed : UInt32, & : ValueStack, UInt64* -> T) : T forall T
+      fiber = Fiber.current
+      rest = fiber.awsm_stack
+      # Whatever runs until the next host function must not use the rest too.
+      fiber.awsm_stack = nil
+      begin
+        if rest && size <= rest.stack.size
+          rest.stack.share(rest.base.address + needed) { yield rest.stack, rest.base }
+        else
+          stack = acquire(size)
+          begin
+            yield stack, stack.base
+          ensure
+            stack.release
+          end
+        end
+      ensure
+        fiber.awsm_stack = rest
+      end
+    end
+
+    private def self.acquire(size : UInt32) : ValueStack
+      stack = @@lock.write do
+        if index = @@idle.rindex { |idle| idle.size == size }
+          @@idle.delete_at(index)
+        else
+          @@empty.pop?
+        end
+      end
+      stack ||= new
+      stack.prepare(size)
       stack
     end
 
-    # Returns a stack that is not used any more.
-    def release : Nil
+    protected def release : Nil
       @in_use = false
-      @@lock.write { (@@free[@size] ||= [] of ValueStack) << self }
+      @@lock.write do
+        @@idle << self
+        if @@idle.size > MAX_IDLE
+          oldest = @@idle.shift
+          oldest.discard
+          @@empty << oldest
+        end
+      end
     end
 
-    private def initialize(@size : UInt32)
-      # Large blocks come from the system and use memory when touched.
-      @base = LibC.malloc(@size).as(UInt64*)
-      raise Error::RuntimeError.new("Not enough memory for a stack") if @base.null?
+    private def initialize
       following = @@all.get
       loop do
         @following = following
@@ -44,9 +92,45 @@ module Awsm::Runtime
       end
     end
 
-    protected def reset : Nil
+    protected def prepare(size : UInt32) : Nil
+      if @base.null?
+        # Large blocks come from the system and use memory when touched.
+        @base = LibC.malloc(size).as(UInt64*)
+        if @base.null?
+          @@lock.write { @@empty << self }
+          raise Error::RuntimeError.new("Not enough memory for a stack")
+        end
+        @size = size
+      end
       @limit = @base.address + Math.min(INITIAL, @size.to_u64)
       @in_use = true
+    end
+
+    protected def discard : Nil
+      LibC.free(@base.as(Void*))
+      @base = Pointer(UInt64).null
+    end
+
+    # Yields while a nested call uses the stack, which needs it to *address*.
+    protected def share(address : UInt64, &)
+      limit = @limit
+      raise Traps.stack_overflow if address > limit && !grow(address)
+      begin
+        yield
+      ensure
+        @limit = limit
+      end
+    end
+
+    # Stacks with memory, used or not. Only for tests.
+    def self.count : Int32
+      count = 0
+      stack = @@all.get
+      while stack
+        count += 1 unless stack.base.null?
+        stack = stack.following
+      end
+      count
     end
 
     # Raises the soft limit to *address*, or returns false if the stack is not

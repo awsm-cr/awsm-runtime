@@ -13,7 +13,8 @@ module Awsm::Runtime
     # `GasExhausted`. Nil turns counting off, which makes code faster.
     getter max_instructions : UInt64?
 
-    # Bytes of stack for one call from the host.
+    # Bytes of stack for one call from the host. Calls that it makes through
+    # host functions use the same stack, unless they may use a larger one.
     getter max_stack_size : UInt32
 
     # Pages of 64 KiB that each memory may have.

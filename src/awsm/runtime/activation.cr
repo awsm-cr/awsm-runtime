@@ -47,13 +47,12 @@ module Awsm::Runtime
     def self.call(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
       raise Interrupted.new if function.store.interrupted?
       type = function.type
-      stack = ValueStack.acquire(Math.max(limits.max_stack_size, minimum_stack(type)))
-      begin
-        Slots.write_all(stack.base, args, type.params, function.types, function.store.infos)
-        metered(limits) { |meter| new(stack, meter, function.store).run(function.pointer) }
-        Slots.read_all(stack.base, type.results, function.types)
-      ensure
-        stack.release
+      needed = minimum_stack(type)
+      size = Math.max(limits.max_stack_size, needed)
+      ValueStack.use(size, needed) do |stack, base|
+        Slots.write_all(base, args, type.params, function.types, function.store.infos)
+        metered(limits) { |meter| new(stack, base, size, meter, function.store).run(function.pointer) }
+        Slots.read_all(base, type.results, function.types)
       end
     end
 
@@ -80,20 +79,18 @@ module Awsm::Runtime
 
     # Runs code that takes no arguments and leaves one word, in *instance*.
     def self.evaluate(code : Void*, instance : Abi::Instance*, & : UInt64* -> T) : T forall T
-      stack = ValueStack.acquire(ExecutionLimits.default.max_stack_size)
-      begin
-        new(stack, nil, nil).run(code, instance, Pointer(Abi::Function).null)
-        yield stack.base
-      ensure
-        stack.release
+      size = ExecutionLimits.default.max_stack_size
+      ValueStack.use(size, 0_u32) do |stack, base|
+        new(stack, base, size, nil, nil).run(code, instance, Pointer(Abi::Function).null)
+        yield base
       end
     end
 
-    protected def initialize(@stack : ValueStack, @meter : Meter?, @store : Store?)
+    protected def initialize(@stack : ValueStack, @base : UInt64*, size : UInt32, @meter : Meter?, @store : Store?)
       @context = Pointer(Abi::Context).malloc(1)
       @context.value.table = Helpers.table
       @context.value.owner = Pointer(Void).new(object_id)
-      @maximum = @stack.base.address + usable_stack
+      @maximum = @base.address + Math.min(usable_stack, size.to_u64)
       @context.value.stack_limit = Math.min(@stack.limit, @maximum)
     end
 
@@ -104,7 +101,7 @@ module Awsm::Runtime
     protected def run(code : Void*, instance : Abi::Instance*, function : Abi::Function*) : Nil
       grant
       enter = JIT::Stubs::Enter.new(JIT::Stubs.address(JIT::Stub::Enter), Pointer(Void).null)
-      status = enter.call(@context, code, @stack.base, instance, function)
+      status = enter.call(@context, code, @base, instance, function)
       settle
       raise_error if status != 0
     end
@@ -131,6 +128,17 @@ module Awsm::Runtime
       return false if address > @maximum || !@stack.grow(address)
       @context.value.stack_limit = Math.min(@stack.limit, @maximum)
       true
+    end
+
+    # Lets calls that the block makes continue on this stack, from *address*.
+    def lend_stack(address : UInt64, &) : Nil
+      fiber = Fiber.current
+      fiber.awsm_stack = ValueStack::Rest.new(@stack, Pointer(UInt64).new(address))
+      begin
+        yield
+      ensure
+        fiber.awsm_stack = nil
+      end
     end
 
     # Accounts for the work done since the last `grant`.
@@ -196,4 +204,7 @@ class Fiber
   # :nodoc:
   # Instruction budget of the WebAssembly call this fiber is in.
   property awsm_meter : Awsm::Runtime::Meter?
+  # :nodoc:
+  # Stack for WebAssembly calls made by the host function this fiber is in.
+  property awsm_stack : Awsm::Runtime::ValueStack::Rest?
 end

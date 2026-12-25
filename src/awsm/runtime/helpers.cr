@@ -35,7 +35,9 @@ module Awsm::Runtime
         end
         activation.settle
         caller = context.value.caller
-        host.call(Caller.new(caller.null? ? nil : caller.value.owner.as(ModuleInstance?)), slots)
+        activation.lend_stack(frame_end) do
+          host.call(Caller.new(caller.null? ? nil : caller.value.owner.as(ModuleInstance?)), slots)
+        end
         activation.grant
         0
       rescue error
