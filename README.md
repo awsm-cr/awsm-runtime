@@ -12,7 +12,7 @@ This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](
 - Supports the threads proposal: shared memories, atomic instructions, and waiting for them.
 - Garbage collected objects are managed by Crystal's own collector.
 
-It is new and has not been audited, so be careful with modules you do not trust.
+It is new and has not had an independent audit: read [SECURITY.md](https://github.com/awsm-cr/awsm/blob/main/SECURITY.md) before you run modules you do not trust.
 
 ## Installation
 
