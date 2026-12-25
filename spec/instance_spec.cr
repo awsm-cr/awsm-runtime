@@ -102,7 +102,7 @@ describe R::ModuleInstance do
     it "reports the calls that led to a trap (#{tier})" do
       instance = instantiate(%[(module (func (export "f") nop call 1) (func call 2) (func nop nop unreachable))], tier: tier)
       trap = expect_trap("unreachable") { instance.call("f") }
-      trap.frames.should eq [R::StackFrame.new(2_u32, 2_u32), R::StackFrame.new(1_u32, 0_u32), R::StackFrame.new(0_u32, 1_u32)]
+      trap.frames.should eq({ {2_u32, 2_u32}, {1_u32, 0_u32}, {0_u32, 1_u32} }.map { |at| R::StackFrame.new(*at, instance.compiled.module) }.to_a)
     end
 
     it "keeps objects alive that only running code refers to (#{tier})" do

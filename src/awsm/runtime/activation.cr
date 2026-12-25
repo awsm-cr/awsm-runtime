@@ -179,7 +179,7 @@ module Awsm::Runtime
             @frames.clear
             return true
           end
-          @frames << StackFrame.new(location.function.index, at)
+          @frames << StackFrame.new(location.function.index, at, location.module)
         end
         position = nil
         pc = frame[1]

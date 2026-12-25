@@ -1,8 +1,8 @@
 module Awsm
-  # A place in a call stack: a function, by index in its module, and the
-  # position of an instruction in it. Instructions are counted from zero in the
-  # order of the binary format, without `else` and `end`.
-  record Runtime::StackFrame, function : UInt32, position : UInt32
+  # A place in a call stack: a function, by index in *module*, and the position of
+  # an instruction in it. Instructions are counted from zero in the order of the
+  # binary format, without `else` and `end`.
+  record Runtime::StackFrame, function : UInt32, position : UInt32, module : AST::Module
 
   class Error::Trap
     # Calls that were active, innermost first. Host functions do not appear.
