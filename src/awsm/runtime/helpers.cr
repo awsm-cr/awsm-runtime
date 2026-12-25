@@ -82,7 +82,7 @@ rescue error
       function.value.countdown = Int32::MAX
       begin
         function.value.code = instance.code.optimize(index.to_i32)
-      rescue JIT::CompilationError
+      rescue
         # The baseline code keeps working.
       end
       nil
@@ -113,14 +113,17 @@ rescue error
 
     helper MemoryCopy do
       Bulk.memory_copy(instance.memories[low(immediate)], instance.memories[high(immediate)], slots[0], slots[1], slots[2])
+      activation.charge(slots[2], :bytes)
     end
 
     helper MemoryFill do
       Bulk.memory_fill(instance.memories[immediate], slots[0], slots[1].to_u8!, slots[2])
+      activation.charge(slots[2], :bytes)
     end
 
     helper MemoryInit do
       Bulk.memory_init(instance, low(immediate), high(immediate), slots[0], slots[1], slots[2])
+      activation.charge(slots[2], :bytes)
     end
 
     helper DataDrop do
@@ -133,18 +136,22 @@ rescue error
       table = instance.tables[immediate]
       old = table.grow(slots[1], Pointer(Void).new(slots[0]))
       slots[0] = old || (table.type.memory64? ? UInt64::MAX : UInt32::MAX.to_u64)
+      activation.charge(slots[1], :references) if old
     end
 
     helper TableFill do
       instance.tables[immediate].fill(slots[0], Pointer(Void).new(slots[1]), slots[2])
+      activation.charge(slots[2], :references)
     end
 
     helper TableCopy do
       Bulk.table_copy(instance.tables[low(immediate)], instance.tables[high(immediate)], slots[0], slots[1], slots[2])
+      activation.charge(slots[2], :references)
     end
 
     helper TableInit do
       Bulk.table_init(instance, low(immediate), high(immediate), slots[0], slots[1], slots[2])
+      activation.charge(slots[2], :references)
     end
 
     helper ElemDrop do
@@ -155,6 +162,7 @@ rescue error
 
     helper StructNew do
       slots[0] = Objects.struct(instance, immediate.to_u32).address
+      activation.charge(instance.compiled.info.struct_layout(immediate.to_u32).size.to_u64, :bytes)
     end
 
     helper ArrayNew do
@@ -164,10 +172,13 @@ rescue error
       array = Objects.array(instance, type, size)
       Objects.fill(array, storage, 0_u32, slots, size)
       slots[0] = array.address
+      activation.charge(size.to_u64 << storage.shift, :bytes)
     end
 
     helper ArrayNewDefault do
-      slots[0] = Objects.array(instance, immediate.to_u32, slots[0].to_u32).address
+      size = slots[0]
+      slots[0] = Objects.array(instance, immediate.to_u32, size.to_u32).address
+      activation.charge(size << instance.compiled.info.element_storage(immediate.to_u32).shift, :bytes)
     end
 
     helper ArrayNewData do
@@ -178,6 +189,7 @@ rescue error
       array = Objects.array(instance, type, size)
       (array + 1).as(UInt8*).copy_from(data, bytes)
       slots[0] = array.address
+      activation.charge(bytes, :bytes)
     end
 
     helper ArrayNewElem do
@@ -186,12 +198,14 @@ rescue error
       array = Objects.array(instance, low(immediate), size)
       (array + 1).as(Void**).copy_from(elements, size)
       slots[0] = array.address
+      activation.charge(size.to_u64, :references)
     end
 
     helper ArrayFill do
       storage = instance.compiled.info.element_storage(immediate.to_u32)
       count = slots[storage.b128? ? 4 : 3]
       Objects.fill(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, slots + 2, count.to_u32)
+      activation.charge(count << storage.shift, :bytes)
     end
 
     helper ArrayCopy do
@@ -200,6 +214,7 @@ rescue error
       target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
       source = Objects.elements(Pointer(Abi::ArrayObject).new(slots[2]), storage, slots[3].to_u32, count)
       target.move_from(source, count.to_u64 << storage.shift)
+      activation.charge(count.to_u64 << storage.shift, :bytes)
     end
 
     helper ArrayInitData do
@@ -208,12 +223,14 @@ rescue error
       target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
       bytes = count.to_u64 << storage.shift
       target.copy_from(Bulk.data(instance, high(immediate), slots[2], bytes), bytes)
+      activation.charge(count.to_u64 << storage.shift, :bytes)
     end
 
     helper ArrayInitElem do
       count = slots[3].to_u32
       target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), JIT::Storage::B64, slots[1].to_u32, count)
       target.as(Void**).copy_from(Bulk.elements(instance, high(immediate), slots[2], count.to_u64), count)
+      activation.charge(count.to_u64, :references)
     end
 
     # :section: Exceptions

@@ -33,6 +33,15 @@ module Awsm::Runtime
     # Units of work between chances for other fibers to run.
     SLICE = 200_000_i64
 
+    # How much of something takes about as long as an instruction.
+    enum WorkUnit : UInt64
+      Bytes      = 64
+      References =  8
+    end
+
+    # Handlers that can be looked at in the time of an instruction.
+    private HANDLERS_PER_UNIT = 16
+
     # Native stack left for helpers and host functions.
     private RESERVED = 512_u64 * 1024
 
@@ -153,6 +162,21 @@ module Awsm::Runtime
       @context.value.quantum = @granted
     end
 
+    # Pays for work whose amount only shows at run time, after it succeeded, so
+    # that failures are reported as what they are. Small amounts are free, as
+    # they are included in the instruction.
+    def charge(amount : UInt64, unit : WorkUnit) : Nil
+      work = amount // unit.value
+      return if work == 0
+      spend(work.to_i64)
+      yield_fiber if @context.value.quantum < 0
+    end
+
+    # `quantum -= work` would change a copy of the context.
+    private def spend(work : Int64) : Nil
+      @context.value.quantum = @context.value.quantum - work
+    end
+
     # Called when the quantum is used up.
     def yield_fiber : Nil
       settle
@@ -169,8 +193,10 @@ module Awsm::Runtime
       @context.value.exception = Pointer(Void).null
       return unless error.is_a?(WasmException)
       @context.value.exception = Exceptions.allocate(error, @limits.max_object_memory).as(Void*)
-    rescue trap : Error::Trap
-      @error = trap
+    rescue failure
+      # The exception could not be created, for example because the host gave it
+      # values that its tag does not have.
+      @error = failure
     end
 
     # Records an exception thrown by WebAssembly.
@@ -185,7 +211,9 @@ module Awsm::Runtime
     def unwind(position : UInt32?, pc : UInt64, frame : UInt64*) : Bool
       catchable = !@context.value.exception.null?
       until frame.as(Void*) == @context.value.entry_sp
+        spend(1_i64)
         if location = JIT::ModuleCode.find(pc)
+          spend((location.function.handlers.size // HANDLERS_PER_UNIT).to_i64)
           at = position || location.position
           if catchable && (handler = location.handler(at))
             @context.value.resume_frame = frame.as(Void*)
