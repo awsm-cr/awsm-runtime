@@ -21,6 +21,8 @@ module Awsm::Runtime
     def initialize(mod : AST::Module, @tier : JIT::Tier = JIT::Tier::Automatic)
       @module = mod
       @info = JIT::ModuleInfo.new(mod, Validation::Validator.validate(mod))
+      # Computed on first use, which threads sharing the module must not do at once.
+      @info.layout
       @lock = Sync::RWLock.new
       @expressions = {} of UInt64 => Void*
     end
