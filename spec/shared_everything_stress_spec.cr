@@ -179,4 +179,18 @@ describe "Threads that share everything" do
     instance = shared_everything(Awsm::JIT::Tier::Automatic, limits: R::ExecutionLimits.new(max_instructions: 100_000_u64)) { }
     on_threads(instance, "spin", 1).each(&.should(be_a(R::GasExhausted)))
   end
+
+  it "allocate for one memory budget, which counts what is dropped only until it is needed" do
+    budget = R::MemoryBudget.new(6_u64 << 20)
+    instance = shared_everything(Awsm::JIT::Tier::Automatic, R::Store.new(budget)) { }
+    # Drops 16 MB.
+    on_threads(instance, "push", 10_000).should eq [0] * THREADS
+    instance.call("sum").last.should eq V.i32(THREADS * 10_000)
+    budget.used.should be <= budget.maximum
+    # The list alone gets too long.
+    errors = on_threads(instance, "push", 100_000).select(Exception)
+    errors.should_not be_empty
+    errors.each(&.message.to_s.should(contain("out of garbage collected memory")))
+    budget.used.should be <= budget.maximum
+  end
 end

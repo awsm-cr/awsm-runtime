@@ -43,7 +43,8 @@ module Awsm::Runtime
     # to it. The collector never frees an object with a finalizer that is part of
     # a cycle, and tables usually are.
     class Claim
-      @size = 0_u64
+      # Several threads may grow and shrink it.
+      @size = Atomic(UInt64).new(0_u64)
       @closed = false
 
       # At most *limit* bytes of *space* may be in use after growing.
@@ -58,7 +59,7 @@ module Awsm::Runtime
       # Accounts for *size* more bytes, if the limit allows it.
       def grow(size : UInt64) : Bool
         return false if @closed || !@space.reserve(size, @limit)
-        @size += size
+        @size.add(size)
         true
       end
 
@@ -74,20 +75,20 @@ module Awsm::Runtime
 
       def shrink(size : UInt64) : Nil
         return if @closed
-        @size -= size
+        @size.sub(size)
         @space.release(size)
       end
 
-      # Gives everything back for good, because its owner has ended.
+      # Gives everything back for good, because its owner has ended. No other
+      # thread may use this at the same time.
       def close : Nil
         return if @closed
         @closed = true
-        @space.release(@size)
-        @size = 0_u64
+        @space.release(@size.swap(0_u64))
       end
 
       def finalize
-        @space.release(@size)
+        @space.release(@size.get)
       end
     end
   end
