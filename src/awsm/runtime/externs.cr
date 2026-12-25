@@ -11,6 +11,10 @@ module Awsm::Runtime
   # ```
   #
   # If it holds references, it can only be used in one store.
+  #
+  # Any number of threads can use a *shared* global, of the
+  # shared-everything-threads proposal, at the same time. `#value` and `#value=` are
+  # atomic then, and sequentially consistent.
   class Global
     include Owned
 
@@ -25,6 +29,11 @@ module Awsm::Runtime
       new(type, nil, TypeInfos::NONE, nil).tap(&.write(value))
     end
 
+    # Whether several threads can use the global at the same time.
+    def shared? : Bool
+      @type.shared?
+    end
+
     # :nodoc:
     def initialize(@type : Types::GlobalType, @types : Types::ResolvedTypes?, @infos : TypeInfos, store : Store?)
       if store
@@ -35,6 +44,34 @@ module Awsm::Runtime
       # `Pointer.malloc` would return memory that is not scanned for references,
       # because the struct has no pointers.
       @cell = GC.malloc(sizeof(Abi::Global)).as(Abi::Global*)
+      @vector = Sync::RWLock.new if shared? && @type.mutable && @type.value_type.v128?
+    end
+
+    # Protects the two halves of a vector that several threads may use.
+    @vector : Sync::RWLock?
+
+    # :nodoc:
+    # Copies the contents to *slots*, one or two.
+    def load(slots : UInt64*) : Nil
+      cell = @cell.as(UInt64*)
+      if lock = @vector
+        lock.read { slots.copy_from(cell, 2) }
+      else
+        slots[0] = shared? ? Cells.load(cell) : cell[0]
+        slots[1] = cell[1] if @type.value_type.v128?
+      end
+    end
+
+    # :nodoc:
+    # Replaces the contents by *slots*, one or two.
+    def store(slots : UInt64*) : Nil
+      cell = @cell.as(UInt64*)
+      if lock = @vector
+        lock.write { cell.copy_from(slots, 2) }
+      else
+        shared? ? Cells.store(cell, slots[0]) : (cell[0] = slots[0])
+        cell[1] = slots[1] if @type.value_type.v128?
+      end
     end
 
     # The current value.
@@ -43,7 +80,9 @@ module Awsm::Runtime
     end
 
     private def read : Value
-      Slots.read(@cell.as(UInt64*), @type.value_type, @types)
+      slots = StaticArray(UInt64, 2).new(0_u64)
+      load(slots.to_unsafe)
+      Slots.read(slots.to_unsafe, @type.value_type, @types)
     end
 
     private def references? : Bool
@@ -59,7 +98,9 @@ module Awsm::Runtime
     protected def write(value : Value) : Value
       owned do
         Slots.check(value, @type.value_type, @types, @infos)
-        Slots.write(@cell.as(UInt64*), value)
+        slots = StaticArray(UInt64, 2).new(0_u64)
+        Slots.write(slots.to_unsafe, value)
+        store(slots.to_unsafe)
       end
       value
     end
@@ -87,6 +128,11 @@ module Awsm::Runtime
   # ```
   #
   # A table can only be used in one store: the first that imports it.
+  #
+  # Any number of threads can use a *shared* table, of the
+  # shared-everything-threads proposal, at the same time. Its elements never move,
+  # so it cannot grow beyond the space reserved for it: `RESERVED_ELEMENTS`, its
+  # initial size if that is more, or its maximum if that is less.
   class Table
     include Owned
 
@@ -96,6 +142,11 @@ module Awsm::Runtime
     # Meaning of type indices in `type`.
     getter types : Types::ResolvedTypes?
     @capacity : UInt64
+    # Held while a shared table grows.
+    @growth : Sync::RWLock?
+
+    # Elements that every shared table has room for if its limits allow it.
+    RESERVED_ELEMENTS = 131072_u64
 
     # Creates a table filled with *value*, or null.
     def self.new(type : Types::TableType, value : Value? = nil) : Table
@@ -114,20 +165,38 @@ module Awsm::Runtime
       end
       @claim.grow!(limits.min * sizeof(Void*))
       @capacity = limits.min
+      reserve if shared?
       @cell = Pointer(Abi::Table).malloc(1)
-      @cell.value.base = Pointer(Void*).malloc(limits.min)
+      @cell.value.base = Pointer(Void*).malloc(@capacity)
       @cell.value.size = limits.min
+    end
+
+    # Makes room for growing, unless there is no space for it.
+    private def reserve : Nil
+      @growth = Sync::RWLock.new
+      capacity = Math.min(RESERVED_ELEMENTS, Math.min(@type.limits.max || UInt64::MAX, @max_elements))
+      return if capacity <= @capacity
+      @capacity = capacity if @claim.grow((capacity - @capacity) * sizeof(Void*))
+    end
+
+    # Whether several threads can use the table at the same time.
+    def shared? : Bool
+      @type.shared?
     end
 
     # Type of the table, with its current size as minimum.
     def type : Types::TableType
       limits = @type.limits
-      Types::TableType.new(Types::Limits.new(size, limits.max, limits.memory64?), @type.elem_type)
+      Types::TableType.new(Types::Limits.new(size, limits.max, limits.memory64?), @type.elem_type, shared?)
     end
 
     # Number of elements.
     def size : UInt64
-      @cell.value.size
+      Cells.load(size_pointer)
+    end
+
+    private def size_pointer : UInt64*
+      (@cell.as(UInt8*) + offsetof(Abi::Table, @size)).as(UInt64*)
     end
 
     # Element at *index*.
@@ -136,7 +205,8 @@ module Awsm::Runtime
     end
 
     private def read(index : UInt64) : Value
-      Slots.read(elements(index, 1_u64)[0].as(UInt64*), @type.elem_type, @types)
+      word = Cells.load(elements(index, 1_u64)[0].as(UInt64*))
+      Slots.read(pointerof(word), @type.elem_type, @types)
     end
 
     # :nodoc:
@@ -168,10 +238,16 @@ module Awsm::Runtime
 
     # :nodoc:
     def grow(delta : UInt64, word : Void*) : UInt64?
+      lock = @growth
+      lock ? lock.write { grow_exclusively(delta, word) } : grow_exclusively(delta, word)
+    end
+
+    private def grow_exclusively(delta : UInt64, word : Void*) : UInt64?
       old = size
       return if delta > Math.min(@type.limits.max || UInt64::MAX, @max_elements) &- old || old > @max_elements
       size = old + delta
       if size > @capacity
+        return if shared?
         capacity = Math.max(size, Math.min(@capacity * 2, @max_elements))
         return unless @claim.grow((capacity - @capacity) * sizeof(Void*))
         @capacity = capacity
@@ -180,7 +256,8 @@ module Awsm::Runtime
         @cell.value.base = base
       end
       fill(old, word, delta, size)
-      @cell.value.size = size
+      # Whoever sees the new size sees the new elements.
+      Cells.store(size_pointer, size)
       old
     end
 
@@ -194,6 +271,7 @@ module Awsm::Runtime
     # :nodoc:
     def fill(index : UInt64, word : Void*, count : UInt64, size : UInt64 = self.size) : Nil
       target, count = elements(index, count, size)
+      return Cells.fill(target.as(UInt8*), pointerof(word).as(UInt64*), count * sizeof(Void*), JIT::Storage::B64) if shared?
       count.times { |i| target[i] = word }
     end
 
@@ -215,9 +293,17 @@ module Awsm::Runtime
     getter types : Types::ResolvedTypes
 
     # Creates a tag for the instances of *store*.
-    def self.new(store : Store, type : Types::FuncType) : Tag
-      types = store.registry.resolve(Types::TypeSection.new << type)
+    #
+    # Shared functions, of the shared-everything-threads proposal, can only throw
+    # and catch exceptions with a *shared* tag.
+    def self.new(store : Store, type : Types::FuncType, *, shared : Bool = false) : Tag
+      types = store.registry.resolve(Types::TypeSection.new << Types::SubType.new(type, shared: shared))
       new(store, type, types[0], types)
+    end
+
+    # Whether shared functions can use the tag.
+    def shared? : Bool
+      @canonical.shared?
     end
 
     # :nodoc:

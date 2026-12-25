@@ -10,6 +10,7 @@ This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](
 - Limits instructions, work of compiling, stack, memories, tables and garbage collected objects, each and in total for a store.
 - Host functions can block: only the calling fiber waits.
 - Supports the threads proposal: shared memories, atomic instructions, and waiting for them.
+- Supports most of the unfinished proposal shared-everything-threads, if you allow it.
 - Garbage collected objects are managed by Crystal's own collector.
 
 It is new and has not had an independent audit: read [SECURITY.md](https://github.com/awsm-cr/awsm/blob/main/SECURITY.md) before you run modules you do not trust.
@@ -91,6 +92,47 @@ puts memory.read(Int32, 0) # 8
 `memory.atomic.wait32` and `wait64` only block the fiber. They end when another instance notifies the address, whatever store or thread it is in, after their timeout, or when `Store#interrupt` is called. With `max_instructions`, waiting costs one instruction per nanosecond, so it cannot take forever.
 
 To limit the memory and the compiling of all threads of a program together, make their stores with `Store#sibling`. [`awsm-wasi`](https://github.com/awsm-cr/awsm-wasi#threads) starts threads for programs that use `wasi-threads`.
+
+### Shared functions and objects
+
+The proposal [shared-everything-threads](https://github.com/WebAssembly/shared-everything-threads) lets several threads run in *one* store. It is **not finished**, and modules that use it may stop working with any new version, so you have to allow it:
+
+```crystal
+require "awsm-runtime"
+require "awsm-wat"
+
+mod = Awsm::Runtime::CompiledModule.new(Awsm::Text::Parser.parse(<<-WAT), shared_everything: true)
+  (module
+    (type $counter (shared (struct (field $count (mut i32)))))
+    (global $counter (shared mut (ref $counter)) (struct.new $counter (i32.const 0)))
+    (type $count (shared (func)))
+    (func (export "count") (type $count)
+      (drop (struct.atomic.rmw.add seqcst $counter $count (global.get $counter) (i32.const 1))))
+    (func (export "result") (result i32)
+      (struct.atomic.get seqcst $counter $count (global.get $counter))))
+  WAT
+
+instance = Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod)
+threads = Fiber::ExecutionContext::Parallel.new("guests", 4)
+done = Channel(Nil).new
+8.times do
+  threads.spawn do
+    instance.call("count")
+    done.send(nil)
+  end
+end
+8.times { done.receive }
+puts instance.call("result")[0].as_i32 # 8
+```
+
+Any number of threads can run shared functions of a store at the same time, next to one that runs others. `Function.new` and `Linker#define_host_function` make shared functions of the host, whose blocks must be prepared for that.
+
+This follows the [overview](https://github.com/WebAssembly/shared-everything-threads/blob/de560922268ca89fd3303776c5c1b8f123da2aec/proposals/shared-everything-threads/Overview.md) of October 2, 2026: shared functions, tables, globals, tags, segments and heap types, atomic instructions for globals, tables, structs and arrays, `ref.i31_shared` and `pause`.
+
+- All atomic instructions are sequentially consistent, also those that only ask for acquire and release.
+- A shared table can grow to 131,072 elements at most, or to its initial size if that is more.
+- Missing, because the overview gives them no encoding: `waitqueue` references with `waitqueue.new`, `waitqueue.notify` and the instructions that wait for a field, element, global or table entry; functions that must not wait (`nowaitqueue`); and `thread_local` globals. Threads can wait for shared memories.
+- Missing, because it is part of another proposal: acquire and release for accesses to memories.
 
 ### Errors
 

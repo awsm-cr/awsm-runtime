@@ -85,7 +85,7 @@ module Awsm::Runtime
   # Defining a name again replaces its definition.
   class Linker
     # A host function, which becomes a `Function` for each store.
-    private record HostDefinition, type : Types::FuncType, callback : Caller, Array(Value) -> Array(Value)
+    private record HostDefinition, type : Types::FuncType, shared : Bool, callback : Caller, Array(Value) -> Array(Value)
 
     @definitions = {} of {String, String} => Extern | HostDefinition
 
@@ -100,8 +100,11 @@ module Awsm::Runtime
     #
     # An exception raised by the block passes through WebAssembly to whoever
     # called it, except for `WasmException`, which WebAssembly can catch.
-    def define_host_function(module_name : String, name : String, type : Types::FuncType, &callback : Caller, Array(Value) -> Array(Value)) : self
-      @definitions[{module_name, name}] = HostDefinition.new(type, callback)
+    #
+    # With *shared*, the function is a shared one, see `Function`, and several
+    # threads may run the block at the same time.
+    def define_host_function(module_name : String, name : String, type : Types::FuncType, *, shared : Bool = false, &callback : Caller, Array(Value) -> Array(Value)) : self
+      @definitions[{module_name, name}] = HostDefinition.new(type, shared, callback)
       self
     end
 
@@ -158,7 +161,7 @@ module Awsm::Runtime
       value = @definitions[{import.module_name, import.name}]?
       fail(import, "unknown import") unless value
       if value.is_a?(HostDefinition)
-        value = Function.new(store, value.type, &value.callback)
+        value = Function.new(store, value.type, shared: value.shared, &value.callback)
       end
       if (value.is_a?(Function) || value.is_a?(Tag)) && !value.store.same?(store)
         fail(import, "belongs to another store")

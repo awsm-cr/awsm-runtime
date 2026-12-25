@@ -20,6 +20,11 @@ module Awsm::Runtime
   # double = Awsm::Runtime::Function.new(store, type) { |_, args| [Awsm::Value.i32(args[0].as_i32 * 2)] }
   # double.call([Awsm::Value.i32(21)]) # => [i32(42)]
   # ```
+  #
+  # A *shared* function, of the shared-everything-threads proposal, only uses what
+  # is shared as well. Any number of threads can run shared functions of the same
+  # store at the same time, also next to one that runs other functions. That
+  # includes the block of one that the host creates, which must be prepared for it.
   class Function
     # Signature, whose type indices belong to the module that defines it.
     getter type : Types::FuncType
@@ -32,16 +37,31 @@ module Awsm::Runtime
     # :nodoc:
     getter store : Store
 
-    # Creates a function of the host for the instances of *store*.
-    def self.new(store : Store, type : Types::FuncType, &callback : Caller, Array(Value) -> Array(Value)) : Function
-      types = store.registry.resolve(Types::TypeSection.new << type)
-      host = HostFunction.new(type, types, store, callback)
+    # Creates a function of the host for the instances of *store*. Raises
+    # `Error::ValidationError` if it is *shared* but has parameters or results
+    # that are not.
+    def self.new(store : Store, type : Types::FuncType, *, shared : Bool = false, &callback : Caller, Array(Value) -> Array(Value)) : Function
+      new(store, store.registry.resolve(Types::TypeSection.new << Types::SubType.new(type, shared: shared)), 0, &callback)
+    end
+
+    # :nodoc:
+    # Creates a function of the host with the type at *index* of *types*, which the
+    # registry of *store* has resolved.
+    def self.new(store : Store, types : Types::ResolvedTypes, index : Int32, &callback : Caller, Array(Value) -> Array(Value)) : Function
+      type = types.section.func_type(index.to_u32)
+      host = HostFunction.new(type, types[index], types, store, callback)
       pointer = Pointer(Abi::Function).malloc(1)
-      pointer.value.type = store.infos[types[0]]
+      pointer.value.type = store.infos[types[index]]
       pointer.value.code = JIT::Stubs.address(JIT::Stub::HostEntry)
       pointer.value.instance = store.host_instance
       pointer.value.host = host.as(Void*)
-      new(store, pointer, type, types[0], types, ExecutionLimits.default)
+      Cells.publish
+      new(store, pointer, type, types[index], types, ExecutionLimits.default)
+    end
+
+    # Whether several threads can run the function at the same time.
+    def shared? : Bool
+      @canonical.shared?
     end
 
     # :nodoc:
@@ -70,19 +90,29 @@ module Awsm::Runtime
   # :nodoc:
   class HostFunction
     getter type : Types::FuncType
+    getter canonical : Types::CanonicalType
     getter types : Types::ResolvedTypes
     getter store : Store
+    # Slots that a call needs.
+    getter frame_size : Int32
 
-    def initialize(@type, @types, @store, @callback : Caller, Array(Value) -> Array(Value))
+    def initialize(@type, @canonical : Types::CanonicalType, @types, @store, @callback : Caller, Array(Value) -> Array(Value))
+      @frame_size = Math.max(JIT::Layout.size(@type.params), JIT::Layout.size(@type.results))
+    end
+
+    # Whether several threads may call it at the same time.
+    def shared? : Bool
+      @canonical.shared?
     end
 
     # Calls the host with arguments from *slots* and writes the results there.
     def call(caller : Caller, slots : UInt64*) : Nil
       results = @callback.call(caller, Slots.read_all(slots, @type.params, @types))
       Slots.write_all(slots, results, @type.results, @types, @store.infos)
+    rescue error : WasmException
+      raise error if error.tag.shared? || !shared?
+      # Other shared functions could catch it, and pass it to other threads.
+      raise Error::RuntimeError.new("A shared function can only throw exceptions with a shared tag", cause: error)
     end
-
-    # Slots that a call needs.
-    getter frame_size : Int32 { Math.max(JIT::Layout.size(@type.params), JIT::Layout.size(@type.results)) }
   end
 end

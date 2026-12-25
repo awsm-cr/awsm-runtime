@@ -155,8 +155,13 @@ module Awsm::Runtime
       end
     end
 
+    # Whether several threads may use this at once, whatever they are doing in the
+    # store. It then has to take care of that itself.
+    abstract def shared? : Bool
+
     private def owned(& : -> T) : T forall T
       if store = store?
+        return yield if shared?
         return store.synchronize { yield }
       end
       lock = @unowned
@@ -165,6 +170,7 @@ module Awsm::Runtime
       # It may have been given to a store in the meantime.
       if store = store?
         lock.unlock_write
+        return yield if shared?
         return store.synchronize { yield }
       end
       begin

@@ -4,7 +4,7 @@ require "spec"
 describe "README.md" do
   root = File.expand_path("..", __DIR__)
   snippets = File.read(File.join(root, "README.md")).scan(/^```crystal\n(.*?)^```/m).map(&.[1])
-  outputs = ["guest: 2\n5\n", "8\n"]
+  outputs = ["guest: 2\n5\n", "8\n", "8\n"]
 
   it "has no example that is not run" do
     snippets.size.should eq outputs.size

@@ -33,6 +33,7 @@ module Awsm::Runtime
     # Writes *value*, one or two slots, to *count* elements.
     def self.fill(array : Abi::ArrayObject*, storage : JIT::Storage, index : UInt32, value : UInt64*, count : UInt32) : Nil
       target, bytes = elements(array, storage, index, count)
+      return Cells.fill(target, value, bytes, storage) if TypeInfos.shared?(array.value.type)
       count = bytes >> storage.shift
       case storage
       in .i8?   then Slice.new(target, count).fill(value[0].to_u8!)
@@ -65,12 +66,19 @@ module Awsm::Runtime
       object
     end
 
+    # Makes the contents of an exception visible to every thread that will see a
+    # reference to it, if there can be other threads.
+    def self.publish(object : Abi::ExceptionObject*) : Nil
+      Cells.publish if object.value.tag.as(Tag).shared?
+    end
+
     # The exception that WebAssembly sees when the host raises *error*.
     def self.allocate(error : WasmException, limit : UInt64) : Abi::ExceptionObject*
       tag = error.tag
       params = tag.type.params
       object = allocate(tag, JIT::Layout.size(params), limit)
       Slots.write_all((object + 1).as(UInt64*), error.values, params, tag.types, tag.store.infos)
+      publish(object)
       object
     end
 

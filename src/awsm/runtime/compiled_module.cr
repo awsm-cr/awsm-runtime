@@ -18,9 +18,12 @@ module Awsm::Runtime
 
     # Raises `Error::ValidationError` unless *mod* is valid. It must not change
     # afterwards. *tier* only affects speed.
-    def initialize(mod : AST::Module, @tier : JIT::Tier = JIT::Tier::Automatic)
+    #
+    # With *shared_everything*, the module may use the shared-everything-threads
+    # proposal. That is unfinished: modules may need to change along with it.
+    def initialize(mod : AST::Module, @tier : JIT::Tier = JIT::Tier::Automatic, *, shared_everything : Bool = false)
       @module = mod
-      @info = JIT::ModuleInfo.new(mod, Validation::Validator.validate(mod))
+      @info = JIT::ModuleInfo.new(mod, Validation::Validator.validate(mod, shared_everything: shared_everything))
       # Computed on first use, which threads sharing the module must not do at once.
       @info.layout
       @lock = Sync::RWLock.new

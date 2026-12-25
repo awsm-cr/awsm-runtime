@@ -12,7 +12,7 @@ module Awsm::Runtime
     NONE = new
 
     # Type of all exceptions.
-    getter exception : Abi::TypeInfo* = TypeInfos.allocate(JIT::ObjectKind::Exception, UInt64::MAX, [] of Abi::TypeInfo*)
+    getter exception : Abi::TypeInfo* = TypeInfos.allocate(JIT::ObjectKind::Exception, UInt64::MAX, [] of Abi::TypeInfo*, false)
 
     def [](type : Types::CanonicalType) : Abi::TypeInfo*
       known = @lock.read { @infos[type.id]? }
@@ -28,7 +28,7 @@ module Awsm::Runtime
                in .array?    then JIT::ObjectKind::Array
                end
         # Another thread may have been faster.
-        @infos[type.id] = TypeInfos.allocate(kind, type.id.to_u64, supertypes) if @infos[type.id].null?
+        @infos[type.id] = TypeInfos.allocate(kind, type.id.to_u64, supertypes, type.shared?) if @infos[type.id].null?
         @infos[type.id]
       end
     end
@@ -49,11 +49,22 @@ module Awsm::Runtime
       addresses
     end
 
-    protected def self.allocate(kind, id, supertypes) : Abi::TypeInfo*
-      info = GC.malloc(sizeof(Abi::TypeInfo) + Math.max(supertypes.size + 1, JIT::MIN_ANCESTORS) * 8).as(Abi::TypeInfo*)
+    # Whether objects of a type can be used by several threads at once. Generated
+    # code never asks, so this follows what it knows about.
+    def self.shared?(info : Abi::TypeInfo*) : Bool
+      shared_flag(info).value != 0
+    end
+
+    private def self.shared_flag(info : Abi::TypeInfo*) : UInt64*
+      (info + 1).as(UInt64*) + Math.max(info.value.depth + 1, JIT::MIN_ANCESTORS)
+    end
+
+    protected def self.allocate(kind, id, supertypes, shared) : Abi::TypeInfo*
+      info = GC.malloc(sizeof(Abi::TypeInfo) + (Math.max(supertypes.size + 1, JIT::MIN_ANCESTORS) + 1) * 8).as(Abi::TypeInfo*)
       info.value.kind = kind.value
       info.value.depth = supertypes.size.to_u32
       info.value.id = id
+      shared_flag(info).value = shared ? 1_u64 : 0_u64
       ancestors = (info + 1).as(Abi::TypeInfo**)
       supertypes.each_with_index { |supertype, i| ancestors[i] = supertype }
       ancestors[supertypes.size] = info

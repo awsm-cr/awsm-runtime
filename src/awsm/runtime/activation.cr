@@ -88,6 +88,8 @@ module Awsm::Runtime
     @maximum : UInt64
 
     def self.call(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
+      # Shared functions only use what any number of threads can use at once.
+      return run(function, args, limits) if function.shared?
       function.store.synchronize { run(function, args, limits) }
     end
 

@@ -13,6 +13,9 @@ module Awsm::Runtime
   # reads from a socket, in `memory.atomic.wait32`, or now and then while
   # WebAssembly runs. So host functions of one store never run in parallel. Use a
   # store for each thread to run several instances in parallel.
+  #
+  # The exception are shared functions, see `Function`: any number of threads run
+  # them in the same store at the same time.
   class Store
     include Exclusion
 
@@ -101,7 +104,7 @@ module Awsm::Runtime
       end
       return if reference.null?
       raise Error::RuntimeError.new("the function belongs to another store") unless infos.include?(reference)
-      synchronize { function_at(reference) }
+      function_at(reference)
     end
 
     private def function_at(reference : Value) : Function
@@ -110,7 +113,7 @@ module Awsm::Runtime
         pointer.value.instance.value.owner.as(ModuleInstance).function(pointer.value.index)
       else
         host = pointer.value.host.as(HostFunction)
-        Function.new(self, pointer, host.type, host.types[0], host.types, ExecutionLimits.default)
+        Function.new(self, pointer, host.type, host.canonical, host.types, ExecutionLimits.default)
       end
     end
   end

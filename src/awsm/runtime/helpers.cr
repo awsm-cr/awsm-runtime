@@ -70,7 +70,7 @@ module Awsm::Runtime
     COMPILE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
       code = instance.code.compiled?(index.to_i32) || instance.store.compile(instance.limits) { instance.code.compile(index.to_i32) }
-      instance.function_pointer(index.to_u32).value.code = code
+      set_code(instance.function_pointer(index.to_u32), code)
 rescue error
   context.value.owner.as(Activation).fail(error)
   Pointer(Void).null
@@ -82,7 +82,7 @@ rescue error
       # Whatever happens, this need not be tried again soon.
       function.value.countdown = Int32::MAX
       begin
-        function.value.code = instance.store.compile(instance.limits) { instance.code.optimize(index.to_i32) }
+        set_code(function, instance.store.compile(instance.limits) { instance.code.optimize(index.to_i32) })
       rescue
         # The baseline code keeps working.
       end
@@ -94,6 +94,13 @@ rescue error
       trap = JIT::TrapCode.new(code.to_u32!)
       activation.fail(Traps.for(trap)) unless trap.pending?
       activation.unwind(position.to_u32!, pc, frame) ? 1 : 0
+    end
+
+    # Other threads may be calling the function.
+    private def self.set_code(function : Abi::Function*, code : Void*) : Void*
+      address = function.as(UInt8*) + offsetof(Abi::Function, @code)
+      Atomic::Ops.store(address.as(UInt64*), code.address, :release, true)
+      code
     end
 
     private def self.low(immediate : UInt64) : UInt32
@@ -128,7 +135,7 @@ rescue error
     end
 
     helper DataDrop do
-      instance.data[immediate] = Bytes.empty
+      instance.data[immediate].drop
     end
 
     # The operands are those of the instructions, and then the offset.
@@ -188,7 +195,7 @@ rescue error
     end
 
     helper ElemDrop do
-      instance.elements[immediate] = Slice(Void*).empty
+      instance.elements[immediate].drop
     end
 
     # :section: Objects
@@ -246,7 +253,8 @@ rescue error
       count = slots[4].to_u32
       target, room = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
       source, bytes = Objects.elements(Pointer(Abi::ArrayObject).new(slots[2]), storage, slots[3].to_u32, count)
-      target.move_from(source, room & bytes)
+      shared = {slots[0], slots[2]}.any? { |array| TypeInfos.shared?(Pointer(Abi::ObjectHeader).new(array).value.type) }
+      shared ? Cells.copy(target, source, room & bytes, storage) : target.move_from(source, room & bytes)
       activation.charge(count.to_u64 << storage.shift, :bytes)
     end
 
@@ -255,7 +263,8 @@ rescue error
       count = slots[3].to_u32
       target, bytes = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
       data, bytes = Bulk.data(instance, high(immediate), slots[2], bytes)
-      target.copy_from(data, bytes)
+      shared = TypeInfos.shared?(Pointer(Abi::ObjectHeader).new(slots[0]).value.type)
+      shared ? Cells.write(target, data, bytes, storage) : target.copy_from(data, bytes)
       activation.charge(count.to_u64 << storage.shift, :bytes)
     end
 
@@ -263,7 +272,8 @@ rescue error
       count = slots[3].to_u32
       target, bytes = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), JIT::Storage::B64, slots[1].to_u32, count)
       elements, copied = Bulk.elements(instance, high(immediate), slots[2], bytes // sizeof(Void*))
-      target.as(Void**).copy_from(elements, copied)
+      shared = TypeInfos.shared?(Pointer(Abi::ObjectHeader).new(slots[0]).value.type)
+      shared ? Cells.copy(target.as(Void**), elements, copied) : target.as(Void**).copy_from(elements, copied)
       activation.charge(count.to_u64, :references)
     end
 
@@ -274,6 +284,7 @@ rescue error
       size = JIT::Layout.size(tag.type.params)
       exception = Exceptions.allocate(tag, size, instance.limits.max_object_memory)
       (exception + 1).as(UInt64*).copy_from(slots, size)
+      Exceptions.publish(exception)
       activation.throw(exception)
     end
 
@@ -282,10 +293,19 @@ rescue error
       activation.throw(Pointer(Abi::ExceptionObject).new(slots[0]))
     end
 
+    # :section: Globals
+
+    helper VectorGet do
+      instance.globals[immediate].load(slots)
+    end
+
+    helper VectorSet do
+      instance.globals[immediate].store(slots)
+    end
+
     # Addresses of helpers and stubs, for `JIT::Abi::Context#table`.
     class_getter table : Void** do
-      size = JIT::Helper.values.size + JIT::Stub.values.size
-      table = Pointer(Void*).malloc(size)
+      table = Pointer(Void*).malloc(JIT::Helper.table_size)
       table[JIT::Helper::CallHost.value] = CALL_HOST.pointer
       table[JIT::Helper::Yield.value] = YIELD.pointer
       table[JIT::Helper::GrowStack.value] = GROW_STACK.pointer

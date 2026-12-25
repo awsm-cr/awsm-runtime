@@ -29,14 +29,15 @@ module Awsm::Runtime
     # :nodoc:
     getter tags = [] of Tag
     # :nodoc:
-    # Segments, empty once dropped.
-    getter data : Array(Bytes)
+    # Contents of the segments.
+    getter data : Array(Segment(UInt8))
     # :nodoc:
-    getter elements : Array(Slice(Void*))
+    getter elements : Array(Segment(Void*))
 
     @layout : JIT::InstanceLayout
     @imported_functions = [] of Function
     @functions = {} of UInt32 => Function
+    @functions_lock = Sync::RWLock.new
 
     # Validates and compiles *mod*, then instantiates it.
     def self.new(store : Store, mod : AST::Module, linker : Linker = Linker.new, limits : ExecutionLimits = ExecutionLimits.default) : ModuleInstance
@@ -56,8 +57,8 @@ module Awsm::Runtime
       @types = @store.registry.resolve(mod.types)
       @layout = @compiled.info.layout
       @raw = GC.malloc(@layout.size).as(Abi::Instance*)
-      @data = mod.data.map(&.init)
-      @elements = Array(Slice(Void*)).new(mod.elements.size)
+      @data = mod.data.map { |segment| Segment.new(segment.init) }
+      @elements = Array(Segment(Void*)).new(mod.elements.size)
       @raw.value.owner = Pointer(Void).new(object_id)
       @types.each_with_index { |type, i| slot(@layout.types, i).value = @store.infos[type].as(Void*) }
       @store.synchronize do
@@ -65,6 +66,8 @@ module Awsm::Runtime
           Work.spend(mod.imports.size + mod.functions.size + mod.exports.size + mod.data.size)
           import(mod, linker)
           define(mod)
+          # From here on, other threads may see references to the functions.
+          Cells.publish
           mod.exports.each { |export| @exports[export.name] = entity(export) }
           initialize_tables(mod)
           initialize_memories(mod)
@@ -96,11 +99,12 @@ module Awsm::Runtime
     # :nodoc:
     # Function by index in the module, whether or not it is exported.
     def function(index : UInt32) : Function
-      @imported_functions[index]? || (@functions[index] ||= begin
-        type_index = @compiled.info.functions[index]
-        Function.new(@store, function_pointer(index), @compiled.info.func_type(type_index),
-          @types[type_index], @types, @limits)
-      end)
+      known = @imported_functions[index]? || @functions_lock.read { @functions[index]? }
+      return known if known
+      type_index = @compiled.info.functions[index]
+      function = Function.new(@store, function_pointer(index), @compiled.info.func_type(type_index),
+        @types[type_index], @types, @limits)
+      @functions_lock.write { @functions[index] ||= function }
     end
 
     # :nodoc:
@@ -194,7 +198,7 @@ module Awsm::Runtime
         value = evaluate(init, table.table_type.elem_type)
         @tables[index].fill(0_u64, Pointer(Void).new(value), @tables[index].size)
       end
-      mod.elements.each { |segment| @elements << references(segment) }
+      mod.elements.each { |segment| @elements << Segment.new(references(segment)) }
     end
 
     # Accounts for one memory or table.
@@ -215,8 +219,8 @@ module Awsm::Runtime
         next unless segment.mode.active?
         table = segment.table_idx || 0_u32
         offset = evaluate(segment.offset.not_nil!, @tables[table].type.index_type)
-        Bulk.table_init(self, table, i.to_u32, offset, 0_u64, @elements[i].size.to_u64)
-        @elements[i] = Slice(Void*).empty
+        Bulk.table_init(self, table, i.to_u32, offset, 0_u64, @elements[i].contents.size.to_u64)
+        @elements[i].drop
       end
     end
 
@@ -227,7 +231,7 @@ module Awsm::Runtime
         offset = evaluate(segment.offset.not_nil!, @memories[memory].type.index_type)
         Work.spend(segment.init.size // 64)
         Bulk.memory_init(self, memory, i.to_u32, offset, 0_u64, segment.init.size.to_u64)
-        @data[i] = Bytes.empty
+        @data[i].drop
       end
     end
 

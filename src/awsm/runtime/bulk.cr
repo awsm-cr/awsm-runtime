@@ -24,23 +24,25 @@ module Awsm::Runtime
     def self.table_copy(target : Table, source : Table, to : UInt64, from : UInt64, count : UInt64) : Nil
       input, count = source.elements(from, count)
       output, count = target.elements(to, count)
+      return Cells.copy(output, input, count) if target.shared? || source.shared?
       output.move_from(input, count)
     end
 
     def self.table_init(instance : ModuleInstance, table : UInt32, segment : UInt32, to : UInt64, from : UInt64, count : UInt64) : Nil
       output, count = instance.tables[table].elements(to, count)
       input, count = elements(instance, segment, from, count)
+      return Cells.copy(output, input, count) if instance.tables[table].shared?
       output.copy_from(input, count)
     end
 
     # Pointer to *size* bytes of a data segment, and *size*.
     def self.data(instance : ModuleInstance, segment : UInt32, from : UInt64, size : UInt64) : {UInt8*, UInt64}
-      range(instance.data[segment], from, size, JIT::TrapCode::MemoryOutOfBounds)
+      range(instance.data[segment].contents, from, size, JIT::TrapCode::MemoryOutOfBounds)
     end
 
     # Pointer to *count* references of an element segment, and *count*.
     def self.elements(instance : ModuleInstance, segment : UInt32, from : UInt64, count : UInt64) : {Void**, UInt64}
-      range(instance.elements[segment], from, count, JIT::TrapCode::TableOutOfBounds)
+      range(instance.elements[segment].contents, from, count, JIT::TrapCode::TableOutOfBounds)
     end
 
     private def self.range(segment : Slice(T), from : UInt64, count : UInt64, trap : JIT::TrapCode) : {Pointer(T), UInt64} forall T

@@ -55,6 +55,8 @@ module Awsm::Runtime
         info = Pointer(Abi::ObjectHeader).new(value.low_bits).value.type
         return infos.subtype?(info, resolved(types)[index])
       end
+      expects_shared = ref.heap_type.sharedness.try(&.shared?) || false
+      return false unless shared?(value).in?(nil, expects_shared)
       case ref.heap_type.abstract_type.not_nil!
       in .func?, .extern?, .exn?, .any?           then true
       in .eq?                                     then !value.kind.any_ref?
@@ -62,6 +64,21 @@ module Awsm::Runtime
       in .struct?                                 then value.kind.struct_ref?
       in .array?                                  then value.kind.array_ref?
       in .none?, .no_func?, .no_extern?, .no_exn? then false
+      end
+    end
+
+    # Whether several threads may use what *value* refers to. Nil for what the host
+    # defines the meaning of, and for numbers.
+    private def self.shared?(value : Value) : Bool?
+      word = value.low_bits
+      case value.kind
+      when .func_ref?, .struct_ref?, .array_ref?
+        TypeInfos.shared?(Pointer(Abi::ObjectHeader).new(word).value.type)
+      when .exn_ref?
+        Pointer(Abi::ExceptionObject).new(word).value.tag.as(Tag).shared?
+      when .extern_ref?
+        # It may have been converted from an object.
+        TypeInfos.shared?(Pointer(Abi::ObjectHeader).new(word).value.type) if word & 3 == 0
       end
     end
 
