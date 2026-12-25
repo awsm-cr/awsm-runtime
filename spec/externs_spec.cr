@@ -61,4 +61,10 @@ describe R::Global do
     constant = R::Global.new(T::GlobalType.new(T::ValueType::I32, false), V.i32(1))
     expect_raises(Awsm::Error::RuntimeError, "immutable") { constant.value = V.i32(2) }
   end
+
+  it "rejects host globals and tables with a type of some module" do
+    type = T::ValueType.ref(0_u32)
+    expect_raises(Awsm::Error::RuntimeError, "cannot refer to") { R::Global.new(T::GlobalType.new(type, false), V.null(:func_ref)) }
+    expect_raises(Awsm::Error::RuntimeError, "cannot refer to") { R::Table.new(T::TableType.new(T::Limits.new(1, 1), type), V.null(:func_ref)) }
+  end
 end

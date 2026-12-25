@@ -51,7 +51,7 @@ module Awsm::Runtime
       if index = ref.heap_type.type_index
         return false unless value.kind.func_ref? || value.kind.struct_ref? || value.kind.array_ref?
         info = Pointer(Abi::ObjectHeader).new(value.low_bits).value.type
-        return infos.subtype?(info, types.not_nil![index])
+        return infos.subtype?(info, resolved(types)[index])
       end
       case ref.heap_type.abstract_type.not_nil!
       in .func?, .extern?, .exn?, .any?           then true
@@ -63,6 +63,11 @@ module Awsm::Runtime
       end
     end
 
+    # Globals and tables that the host makes belong to no module.
+    private def self.resolved(types : Types::ResolvedTypes?) : Types::ResolvedTypes
+      types || raise Error::RuntimeError.new("a type of the host cannot refer to one that a module defines")
+    end
+
     # Kind of the numbers of a type, or of its null.
     private def self.null_kind(type : Types::ValueType, types : Types::ResolvedTypes?) : Value::Kind
       return Value::Kind::I32 if type.i32?
@@ -72,7 +77,7 @@ module Awsm::Runtime
       return Value::Kind::V128 if type.v128?
       heap_type = type.ref_type!.heap_type
       if index = heap_type.type_index
-        return types.not_nil![index].kind.function? ? Value::Kind::FuncRef : Value::Kind::AnyRef
+        return resolved(types)[index].kind.function? ? Value::Kind::FuncRef : Value::Kind::AnyRef
       end
       case heap_type.abstract_type.not_nil!.top
       when .func?   then Value::Kind::FuncRef

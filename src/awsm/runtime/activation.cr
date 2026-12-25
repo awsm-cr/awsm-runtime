@@ -13,13 +13,38 @@ module Awsm::Runtime
     # Work left until the call has to stop. Negative if it should have.
     getter remaining : Int64
 
+    # What counts for calls on this fiber, if anything does yet.
+    def self.current? : Meter?
+      Fiber.current.awsm_meter
+    end
+
+    # Yields while *meter* counts for calls on this fiber. Lets work continue on
+    # other fibers without getting more of it.
+    def self.use(meter : Meter?, & : -> T) : T forall T
+      fiber = Fiber.current
+      previous = fiber.awsm_meter
+      fiber.awsm_meter = meter
+      begin
+        yield
+      ensure
+        fiber.awsm_meter = previous
+      end
+    end
+
+    # Pays for work that the host does for the guest. Raises when there is none
+    # left.
+    def pay(amount : UInt64) : Nil
+      consume(Math.min(amount, Int64::MAX.to_u64 // 2).to_i64)
+      raise GasExhausted.new if empty?
+    end
+
     # Work that may be done before asking again.
     def grant : Int64
       Math.min(@remaining, Activation::SLICE)
     end
 
     def consume(amount : Int64) : Nil
-      @remaining -= amount
+      @remaining = Math.max(@remaining, Int64::MIN // 2) - amount
     end
 
     def empty? : Bool
