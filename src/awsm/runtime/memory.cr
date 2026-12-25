@@ -90,7 +90,8 @@ module Awsm::Runtime
       size = pages * PAGE_SIZE
       old = byte_size
       return true if size == old
-      @used = size
+      # Growing by more may have failed before.
+      @used = Math.max(@used, size)
       access = Asm::LibMap::PROT_READ | Asm::LibMap::PROT_WRITE
       return false if Asm::LibMap.mprotect((@cell.value.base + old).as(Void*), size - old, access) != 0
       # Whoever sees the new size, in generated code too, can use the pages.
