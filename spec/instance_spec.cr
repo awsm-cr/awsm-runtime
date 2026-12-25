@@ -15,6 +15,30 @@ describe R::ModuleInstance do
     expect_raises(Awsm::Error::ValidationError) { R::ModuleInstance.new(R::Store.new, mod) }
   end
 
+  it "assigns the result of an operation to one of its operands" do
+    TIERS.each do |tier|
+      instance = instantiate(<<-WAT, tier: tier)
+        (module
+          (func (export "first") (param i32 i32 i32) (result i32)
+            (local.set 0 (select (local.get 0) (local.get 1) (local.get 2))) (local.get 0))
+          (func (export "second") (param i32 i32 i32) (result i32)
+            (local.set 1 (select (local.get 0) (local.get 1) (local.get 2))) (local.get 1))
+          (func (export "vectors") (param i32 i32 i32) (result i32) (local v128 v128)
+            (local.set 3 (i32x4.splat (local.get 0)))
+            (local.set 4 (i32x4.splat (local.get 1)))
+            (local.set 4 (select (local.get 3) (local.get 4) (local.get 2)))
+            (local.set 3 (v128.andnot (local.get 4) (local.get 3)))
+            (i32.add (i32x4.extract_lane 0 (local.get 3)) (i32x4.extract_lane 0 (local.get 4)))))
+        WAT
+      {"first", "second"}.each do |name|
+        instance.call(name, [V.i32(7), V.i32(9), V.i32(1)]).should eq [V.i32(7)]
+        instance.call(name, [V.i32(7), V.i32(9), V.i32(0)]).should eq [V.i32(9)]
+      end
+      instance.call("vectors", [V.i32(7), V.i32(9), V.i32(1)]).should eq [V.i32(7)]
+      instance.call("vectors", [V.i32(7), V.i32(8), V.i32(0)]).should eq [V.i32(16)]
+    end
+  end
+
   it "shares compiled code but not state" do
     compiled = R::CompiledModule.new(Awsm::Text::Parser.parse(<<-WAT))
       (module (global $g (mut i32) (i32.const 0))
