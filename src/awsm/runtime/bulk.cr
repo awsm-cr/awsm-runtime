@@ -1,55 +1,51 @@
 module Awsm::Runtime
   # :nodoc:
   #
-  # Operations on ranges of memories, tables and segments.
+  # Operations on ranges of memories, tables and segments. Every range is found by
+  # `Asm::Speculation.range`, and only as long as what that returns.
   module Bulk
     def self.memory_fill(memory : Memory, address : UInt64, value : UInt8, size : UInt64) : Nil
-      Intrinsics.memset(memory.at(address, size), value, size, is_volatile: false)
+      target, size = memory.range(address, size)
+      Intrinsics.memset(target, value, size, is_volatile: false)
     end
 
     def self.memory_copy(target : Memory, source : Memory, to : UInt64, from : UInt64, size : UInt64) : Nil
-      input = source.at(from, size)
-      target.at(to, size).move_from(input, size)
+      input, size = source.range(from, size)
+      output, size = target.range(to, size)
+      output.move_from(input, size)
     end
 
     def self.memory_init(instance : ModuleInstance, memory : UInt32, segment : UInt32, to : UInt64, from : UInt64, size : UInt64) : Nil
-      target = instance.memories[memory].at(to, size)
-      target.copy_from(data(instance, segment, from, size), size)
+      output, size = instance.memories[memory].range(to, size)
+      input, size = data(instance, segment, from, size)
+      output.copy_from(input, size)
     end
 
     def self.table_copy(target : Table, source : Table, to : UInt64, from : UInt64, count : UInt64) : Nil
-      input = source.elements(from, count)
-      target.elements(to, count).move_from(input, count)
+      input, count = source.elements(from, count)
+      output, count = target.elements(to, count)
+      output.move_from(input, count)
     end
 
     def self.table_init(instance : ModuleInstance, table : UInt32, segment : UInt32, to : UInt64, from : UInt64, count : UInt64) : Nil
-      target = instance.tables[table].elements(to, count)
-      elements = instance.elements[segment]
-      out_of_bounds(:table) if from > elements.size || count > elements.size - from
-      target.copy_from(elements.to_unsafe + from, count)
+      output, count = instance.tables[table].elements(to, count)
+      input, count = elements(instance, segment, from, count)
+      output.copy_from(input, count)
     end
 
-    # Pointer to *size* bytes of a data segment.
-    def self.data(instance : ModuleInstance, segment : UInt32, from : UInt64, size : UInt64) : UInt8*
-      bytes = instance.data[segment]
-      out_of_bounds(:memory) if from > bytes.size || size > bytes.size - from
-      bytes.to_unsafe + from
+    # Pointer to *size* bytes of a data segment, and *size*.
+    def self.data(instance : ModuleInstance, segment : UInt32, from : UInt64, size : UInt64) : {UInt8*, UInt64}
+      range(instance.data[segment], from, size, JIT::TrapCode::MemoryOutOfBounds)
     end
 
-    # Pointer to *count* references of an element segment.
-    def self.elements(instance : ModuleInstance, segment : UInt32, from : UInt64, count : UInt64) : Void**
-      elements = instance.elements[segment]
-      out_of_bounds(:table) if from > elements.size || count > elements.size - from
-      elements.to_unsafe + from
+    # Pointer to *count* references of an element segment, and *count*.
+    def self.elements(instance : ModuleInstance, segment : UInt32, from : UInt64, count : UInt64) : {Void**, UInt64}
+      range(instance.elements[segment], from, count, JIT::TrapCode::TableOutOfBounds)
     end
 
-    private enum Space
-      Memory
-      Table
-    end
-
-    private def self.out_of_bounds(space : Space) : NoReturn
-      raise Traps.for(space.memory? ? JIT::TrapCode::MemoryOutOfBounds : JIT::TrapCode::TableOutOfBounds)
+    private def self.range(segment : Slice(T), from : UInt64, count : UInt64, trap : JIT::TrapCode) : {Pointer(T), UInt64} forall T
+      raise Traps.for(trap) if from > segment.size || count > segment.size - from
+      Asm::Speculation.range(segment.to_unsafe, from, count, segment.size.to_u64)
     end
   end
 end

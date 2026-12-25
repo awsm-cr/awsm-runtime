@@ -50,7 +50,7 @@ module Awsm::Runtime
     end
 
     protected def self.allocate(kind, id, supertypes) : Abi::TypeInfo*
-      info = GC.malloc(sizeof(Abi::TypeInfo) + (supertypes.size + 1) * 8).as(Abi::TypeInfo*)
+      info = GC.malloc(sizeof(Abi::TypeInfo) + Math.max(supertypes.size + 1, JIT::MIN_ANCESTORS) * 8).as(Abi::TypeInfo*)
       info.value.kind = kind.value
       info.value.depth = supertypes.size.to_u32
       info.value.id = id

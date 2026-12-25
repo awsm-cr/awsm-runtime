@@ -32,7 +32,8 @@ module Awsm::Runtime
 
     # Writes *value*, one or two slots, to *count* elements.
     def self.fill(array : Abi::ArrayObject*, storage : JIT::Storage, index : UInt32, value : UInt64*, count : UInt32) : Nil
-      target = elements(array, storage, index, count)
+      target, bytes = elements(array, storage, index, count)
+      count = bytes >> storage.shift
       case storage
       in .i8?   then Slice.new(target, count).fill(value[0].to_u8!)
       in .i16?  then target.as(UInt16*).to_slice(count).fill(value[0].to_u16!)
@@ -42,12 +43,13 @@ module Awsm::Runtime
       end
     end
 
-    # Pointer to *count* elements.
-    def self.elements(array : Abi::ArrayObject*, storage : JIT::Storage, index : UInt32, count : UInt32) : UInt8*
+    # Pointer to *count* elements, and how many bytes they take.
+    def self.elements(array : Abi::ArrayObject*, storage : JIT::Storage, index : UInt32, count : UInt32) : {UInt8*, UInt64}
       raise Traps.for(JIT::TrapCode::NullArrayReference) if array.null?
       size = array.value.size
       raise Traps.for(JIT::TrapCode::ArrayOutOfBounds) if index > size || count > size - index
-      (array + 1).as(UInt8*) + (index.to_u64 << storage.shift)
+      shift = storage.shift
+      Asm::Speculation.range((array + 1).as(UInt8*), index.to_u64 << shift, count.to_u64 << shift, size.to_u64 << shift)
     end
   end
 

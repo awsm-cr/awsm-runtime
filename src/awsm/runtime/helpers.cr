@@ -217,18 +217,18 @@ rescue error
       type = low(immediate)
       size = slots[1].to_u32
       bytes = size.to_u64 << instance.compiled.info.element_storage(type).shift
-      data = Bulk.data(instance, high(immediate), slots[0], bytes)
+      data, count = Bulk.data(instance, high(immediate), slots[0], bytes)
       array = Objects.array(instance, type, size)
-      (array + 1).as(UInt8*).copy_from(data, bytes)
+      (array + 1).as(UInt8*).copy_from(data, count)
       slots[0] = array.address
       activation.charge(bytes, :bytes)
     end
 
     helper ArrayNewElem do
       size = slots[1].to_u32
-      elements = Bulk.elements(instance, high(immediate), slots[0], size.to_u64)
+      elements, count = Bulk.elements(instance, high(immediate), slots[0], size.to_u64)
       array = Objects.array(instance, low(immediate), size)
-      (array + 1).as(Void**).copy_from(elements, size)
+      (array + 1).as(Void**).copy_from(elements, count)
       slots[0] = array.address
       activation.charge(size.to_u64, :references)
     end
@@ -243,25 +243,26 @@ rescue error
     helper ArrayCopy do
       storage = JIT::Storage.new(immediate.to_u32)
       count = slots[4].to_u32
-      target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
-      source = Objects.elements(Pointer(Abi::ArrayObject).new(slots[2]), storage, slots[3].to_u32, count)
-      target.move_from(source, count.to_u64 << storage.shift)
+      target, room = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
+      source, bytes = Objects.elements(Pointer(Abi::ArrayObject).new(slots[2]), storage, slots[3].to_u32, count)
+      target.move_from(source, room & bytes)
       activation.charge(count.to_u64 << storage.shift, :bytes)
     end
 
     helper ArrayInitData do
       storage = instance.compiled.info.element_storage(low(immediate))
       count = slots[3].to_u32
-      target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
-      bytes = count.to_u64 << storage.shift
-      target.copy_from(Bulk.data(instance, high(immediate), slots[2], bytes), bytes)
+      target, bytes = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), storage, slots[1].to_u32, count)
+      data, bytes = Bulk.data(instance, high(immediate), slots[2], bytes)
+      target.copy_from(data, bytes)
       activation.charge(count.to_u64 << storage.shift, :bytes)
     end
 
     helper ArrayInitElem do
       count = slots[3].to_u32
-      target = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), JIT::Storage::B64, slots[1].to_u32, count)
-      target.as(Void**).copy_from(Bulk.elements(instance, high(immediate), slots[2], count.to_u64), count)
+      target, bytes = Objects.elements(Pointer(Abi::ArrayObject).new(slots[0]), JIT::Storage::B64, slots[1].to_u32, count)
+      elements, copied = Bulk.elements(instance, high(immediate), slots[2], bytes // sizeof(Void*))
+      target.as(Void**).copy_from(elements, copied)
       activation.charge(count.to_u64, :references)
     end
 

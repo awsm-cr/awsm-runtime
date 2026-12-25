@@ -132,14 +132,11 @@ module Awsm::Runtime
 
     # Element at *index*.
     def [](index : Int) : Value
-      owned do
-        check(index.to_u64, 1_u64)
-        read(index.to_u64)
-      end
+      owned { read(index.to_u64) }
     end
 
     private def read(index : UInt64) : Value
-      Slots.read((@cell.value.base + index).as(UInt64*), @type.elem_type, @types)
+      Slots.read(elements(index, 1_u64)[0].as(UInt64*), @type.elem_type, @types)
     end
 
     # :nodoc:
@@ -196,19 +193,15 @@ module Awsm::Runtime
 
     # :nodoc:
     def fill(index : UInt64, word : Void*, count : UInt64, size : UInt64 = self.size) : Nil
-      check(index, count, size)
-      base = @cell.value.base + index
-      count.times { |i| base[i] = word }
+      target, count = elements(index, count, size)
+      count.times { |i| target[i] = word }
     end
 
     # :nodoc:
-    def elements(index : UInt64, count : UInt64) : Void**
-      check(index, count)
-      @cell.value.base + index
-    end
-
-    private def check(index : UInt64, count : UInt64, size : UInt64 = self.size) : Nil
+    # Pointer to *count* elements, and *count*.
+    def elements(index : UInt64, count : UInt64, size : UInt64 = self.size) : {Void**, UInt64}
       raise Traps.for(JIT::TrapCode::TableOutOfBounds) if index > size || count > size - index
+      Asm::Speculation.range(@cell.value.base, index, count, size)
     end
   end
 

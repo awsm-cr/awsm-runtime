@@ -157,11 +157,18 @@ module Awsm::Runtime
     # :nodoc:
     # Pointer to *length* bytes at *address*, which must be in bounds.
     def at(address : Int, length : Int) : UInt8*
+      range(address, length)[0]
+    end
+
+    # :nodoc:
+    # Like `#at`, with the length. A processor that guesses that the range is in
+    # bounds gets an empty one if it is not.
+    def range(address : Int, length : Int) : {UInt8*, UInt64}
       size = byte_size
       if address < 0 || address > size || length > size - address
         raise Traps.for(JIT::TrapCode::MemoryOutOfBounds)
       end
-      @cell.value.base + address
+      Asm::Speculation.range(@cell.value.base, address.to_u64!, length.to_u64!, size)
     end
 
     # :nodoc:
