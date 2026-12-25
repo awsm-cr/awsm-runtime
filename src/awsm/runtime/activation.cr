@@ -4,14 +4,18 @@ module Awsm::Runtime
   # :nodoc:
   #
   # Instructions left for a call from the host, shared with the calls that it
-  # makes through host functions.
+  # makes through host functions, and with threads that it starts. Each of these
+  # may do as much as one `Activation::SLICE` before it notices that others have
+  # used up everything.
   class Meter
     def initialize(limit : UInt64)
-      @remaining = Math.min(limit, Int64::MAX.to_u64).to_i64
+      @remaining = Atomic(Int64).new(Math.min(limit, Int64::MAX.to_u64).to_i64)
     end
 
     # Work left until the call has to stop. Negative if it should have.
-    getter remaining : Int64
+    def remaining : Int64
+      @remaining.get
+    end
 
     # What counts for calls on this fiber, if anything does yet.
     def self.current? : Meter?
@@ -40,15 +44,19 @@ module Awsm::Runtime
 
     # Work that may be done before asking again.
     def grant : Int64
-      Math.min(@remaining, Activation::SLICE)
+      Math.min(remaining, Activation::SLICE)
     end
 
     def consume(amount : Int64) : Nil
-      @remaining = Math.max(@remaining, Int64::MIN // 2) - amount
+      left = remaining
+      loop do
+        left, done = @remaining.compare_and_set(left, Math.max(left, Int64::MIN // 2) - amount)
+        return if done
+      end
     end
 
     def empty? : Bool
-      @remaining < 0
+      remaining < 0
     end
   end
 

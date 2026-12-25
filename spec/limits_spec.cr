@@ -157,3 +157,23 @@ describe R::ExecutionLimits do
     expect_raises(R::GasExhausted) { instantiate(SPIN, R::ExecutionLimits.strict).call("f") }
   end
 end
+
+describe Awsm::Runtime::Store do
+  it "counts memories and tables together with those of its siblings" do
+    mod = Awsm::Text::Parser.parse("(module (memory 1))")
+    limits = Awsm::Runtime::ExecutionLimits.new(max_total_memory: 2_u64 * 65_536)
+    store = Awsm::Runtime::Store.new
+    kept = [store, store.sibling].map { |owner| Awsm::Runtime::ModuleInstance.new(owner, mod, limits: limits) }
+    expect_raises(Awsm::Error::RuntimeError, "exceed the limit") do
+      Awsm::Runtime::ModuleInstance.new(store.sibling, mod, limits: limits)
+    end
+    kept.size.should eq 2
+    Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod, limits: limits)
+  end
+
+  it "is not interrupted together with its siblings" do
+    store = Awsm::Runtime::Store.new
+    store.sibling.interrupt
+    store.interrupted?.should be_false
+  end
+end

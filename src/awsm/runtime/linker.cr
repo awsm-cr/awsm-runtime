@@ -140,6 +140,18 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # What *import* refers to, unless it is a function defined by the host for
+    # all stores.
+    def extern?(import : AST::Import) : Extern?
+      @definitions[{import.module_name, import.name}]?.as?(Extern)
+    end
+
+    # :nodoc:
+    def defined?(import : AST::Import) : Bool
+      @definitions.has_key?({import.module_name, import.name})
+    end
+
+    # :nodoc:
     # Finds the definition for *import*. Raises `Error::ImportError` if there is
     # none or its type does not match.
     def resolve(import : AST::Import, store : Store, types : Types::ResolvedTypes) : Extern

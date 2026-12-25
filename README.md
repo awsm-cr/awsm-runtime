@@ -90,7 +90,7 @@ puts memory.read(Int32, 0) # 8
 
 `memory.atomic.wait32` and `wait64` only block the fiber. They end when another instance notifies the address, whatever store or thread it is in, after their timeout, or when `Store#interrupt` is called. With `max_instructions`, waiting costs one instruction per nanosecond, so it cannot take forever.
 
-awsm does not start threads for guests. Interfaces that do, such as `wasi-threads`, are not provided.
+To limit the memory of all threads of a program together, make their stores with `Store#sibling`. [`awsm-wasi`](https://github.com/awsm-cr/awsm-wasi#threads) starts threads for programs that use `wasi-threads`.
 
 ### Errors
 

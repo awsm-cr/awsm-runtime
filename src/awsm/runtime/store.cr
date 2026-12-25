@@ -23,8 +23,6 @@ module Awsm::Runtime
     # :nodoc:
     getter object_memory : ObjectMemory
     # :nodoc:
-    getter space = Space.new
-    # :nodoc:
     # Instance that host functions belong to.
     getter host_instance : Abi::Instance*
 
@@ -34,7 +32,16 @@ module Awsm::Runtime
 
     @interrupted = Atomic(Bool).new(false)
 
-    def initialize
+    # :nodoc:
+    # Counts memories and tables, together with those of `#sibling`s.
+    getter space : Space
+
+    # Creates a store that shares nothing with others.
+    def self.new : Store
+      new(Space.new)
+    end
+
+    protected def initialize(@space : Space)
       @object_memory = ObjectMemory.new(@infos)
       # Generated code loads the bounds of the first memory of whatever
       # instance it enters, so there must be one.
@@ -59,6 +66,12 @@ module Awsm::Runtime
     def interrupt : Nil
       @interrupted.set(true)
       @interruption.close
+    end
+
+    # A store for another thread of the same program. `ExecutionLimits#max_total_memory`
+    # applies to all siblings together. Interrupting one does not interrupt others.
+    def sibling : Store
+      Store.new(@space)
     end
 
     # Whether `#interrupt` was called.
