@@ -3,6 +3,8 @@ require "./type_info"
 require "./object_memory"
 require "./space"
 require "./exclusion"
+require "./thread_locals"
+require "./wait_queues"
 
 module Awsm::Runtime
   # Everything that a group of instances may share. References and functions can
@@ -10,7 +12,7 @@ module Awsm::Runtime
   #
   # Fibers and threads may share a store. Only one of them runs in it at a time,
   # and it lets others in whenever it waits: in a host function that sleeps or
-  # reads from a socket, in `memory.atomic.wait32`, or now and then while
+  # reads from a socket, in `memory.atomic.wait32` and the like, or now and then while
   # WebAssembly runs. So host functions of one store never run in parallel. Use a
   # store for each thread to run several instances in parallel.
   #
@@ -44,6 +46,35 @@ module Awsm::Runtime
     # :nodoc:
     getter memory_budget : MemoryBudget?
 
+    @thread_locals = Atomic(ThreadLocals?).new(nil)
+    @wait_queues = Atomic(WaitQueues?).new(nil)
+
+    # :nodoc:
+    # Values of thread-local globals, or nil if the store has none.
+    def thread_locals? : ThreadLocals?
+      @thread_locals.get(:acquire)
+    end
+
+    # :nodoc:
+    def thread_locals : ThreadLocals
+      if known = thread_locals?
+        return known
+      end
+      created = ThreadLocals.new(@space)
+      # Another thread may be faster.
+      @thread_locals.compare_and_set(nil, created)[0] || created
+    end
+
+    # :nodoc:
+    # Who waits in the managed wait queues of the store.
+    def wait_queues : WaitQueues
+      if known = @wait_queues.get(:acquire)
+        return known
+      end
+      created = WaitQueues.new
+      @wait_queues.compare_and_set(nil, created)[0] || created
+    end
+
     # Creates a store that shares nothing with others.
     def self.new : Store
       new(nil)
@@ -75,7 +106,7 @@ module Awsm::Runtime
     # `Interrupted`. Can be called from any fiber or thread.
     #
     # Running code notices when it lets other fibers run, which it does regularly,
-    # and code in `memory.atomic.wait32` or `wait64` notices at once. So does the
+    # and code that waits for a notification notices at once. So does the
     # compiler, which may run when a function is first called.
     # Host functions are not interrupted, only the code that called them.
     #

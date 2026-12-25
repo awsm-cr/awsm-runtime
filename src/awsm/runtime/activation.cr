@@ -144,6 +144,7 @@ module Awsm::Runtime
       @context.value.owner = Pointer(Void).new(object_id)
       @maximum = @base.address + Math.min(usable_stack, size.to_u64)
       @context.value.stack_limit = Math.min(@stack.limit, @maximum)
+      @context.value.thread_locals = @store.try(&.thread_locals?).try(&.find(Fiber.current)) || ThreadLocals::NONE
     end
 
     protected def run(function : Abi::Function*) : Nil
@@ -228,15 +229,14 @@ module Awsm::Runtime
       grant
     end
 
-    # Blocks the fiber until *address* of *memory* is notified, or for *timeout*
+    # Blocks the fiber until *address* of *waiters* is notified, or for *timeout*
     # nanoseconds unless that is negative. Returns the result of the instruction.
     #
     # The block tells whether to wait at all, which no notification can overtake.
     #
     # With a limit on instructions, waiting costs one per nanosecond, roughly
     # what a loop would have used in that time. So every wait ends.
-    def wait(memory : Memory, address : UInt64, timeout : Int64, & : -> Bool) : UInt64
-      waiters = memory.waiters || raise Traps.for(JIT::TrapCode::UnsharedWait)
+    def wait(waiters : Waiters, address : UInt64, timeout : Int64, & : -> Bool) : UInt64
       store = @store || raise "BUG: wait in a constant expression"
       settle
       budget = @meter.try(&.remaining)

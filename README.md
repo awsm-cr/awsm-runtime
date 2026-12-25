@@ -10,7 +10,7 @@ This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](
 - Limits instructions, work of compiling, stack, memories, tables and garbage collected objects, each and in total for a store. A `MemoryBudget` limits the memory of several stores together.
 - Host functions can block: only the calling fiber waits.
 - Supports the threads proposal: shared memories, atomic instructions, and waiting for them.
-- Supports most of the unfinished proposal shared-everything-threads, if you allow it.
+- Supports the unfinished proposal shared-everything-threads, if you allow it.
 - Garbage collected objects are managed by Crystal's own collector.
 
 It is new and has not had an independent audit: read [SECURITY.md](https://github.com/awsm-cr/awsm/blob/main/SECURITY.md) before you run modules you do not trust.
@@ -127,12 +127,14 @@ puts instance.call("result")[0].as_i32 # 8
 
 Any number of threads can run shared functions of a store at the same time, next to one that runs others. `Function.new` and `Linker#define_host_function` make shared functions of the host, whose blocks must be prepared for that.
 
-This follows the [overview](https://github.com/WebAssembly/shared-everything-threads/blob/de560922268ca89fd3303776c5c1b8f123da2aec/proposals/shared-everything-threads/Overview.md) of October 2, 2026: shared functions, tables, globals, tags, segments and heap types, atomic instructions for globals, tables, structs and arrays, `ref.i31_shared` and `pause`.
+This follows the [overview](https://github.com/WebAssembly/shared-everything-threads/blob/de560922268ca89fd3303776c5c1b8f123da2aec/proposals/shared-everything-threads/Overview.md) of October 2, 2026: shared functions, tables, globals, tags, segments and heap types, atomic instructions for globals, tables, structs and arrays, `ref.i31_shared`, `publish` and `pause`, managed wait queues, and thread-local globals. Atomic accesses to memories can have an ordering, as in the proposal for [acquire-release atomics](https://github.com/WebAssembly/acquire-release-atomics).
 
 - All atomic instructions are sequentially consistent, also those that only ask for acquire and release.
 - A shared table can grow to 131,072 elements at most, or to its initial size if that is more.
-- Missing, because the overview gives them no encoding: `waitqueue` references with `waitqueue.new`, `waitqueue.notify` and the instructions that wait for a field, element, global or table entry; functions that must not wait (`nowaitqueue`); and `thread_local` globals. Threads can wait for shared memories.
-- Missing, because it is part of another proposal: acquire and release for accesses to memories.
+- `struct.wait`, `array.wait`, `global.wait`, `table.wait`, `memory.wait32` and `memory.wait64` only block the fiber, and end like `memory.atomic.wait32`. Those that have waited the longest wake up first. A thread that waits in a queue nobody else can reach waits until its timeout or `Store#interrupt`: the collector does not end it.
+- A thread is a fiber. When it ends, its values of thread-local globals are gone, and the memory for them, which counts for `max_total_memory`, is free. `Global.thread_local` makes such a global for the host.
+- **The binary format is provisional.** Everything that V8 and Binaryen can encode is encoded like there. For `global.wait`, `table.wait`, `memory.wait32`, `memory.wait64` and thread-local globals nobody has an encoding yet, so awsm has [its own](https://github.com/awsm-cr/awsm-ast/blob/main/src/awsm/ast/provisional_encoding.cr), which other tools do not read and which will change.
+- The host can keep and pass on references to wait queues, but not wait or notify with them. What the proposal has for JavaScript does not exist here.
 
 ### Errors
 

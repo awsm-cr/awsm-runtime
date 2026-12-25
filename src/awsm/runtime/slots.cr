@@ -58,12 +58,12 @@ module Awsm::Runtime
       expects_shared = ref.heap_type.sharedness.try(&.shared?) || false
       return false unless shared?(value).in?(nil, expects_shared)
       case ref.heap_type.abstract_type.not_nil!
-      in .func?, .extern?, .exn?, .any?           then true
-      in .eq?                                     then !value.kind.any_ref?
-      in .i31?                                    then value.kind.i31_ref?
-      in .struct?                                 then value.kind.struct_ref?
-      in .array?                                  then value.kind.array_ref?
-      in .none?, .no_func?, .no_extern?, .no_exn? then false
+      in .func?, .extern?, .exn?, .any?, .wait_queue?              then true
+      in .eq?                                                      then !value.kind.any_ref?
+      in .i31?                                                     then value.kind.i31_ref?
+      in .struct?                                                  then value.kind.struct_ref?
+      in .array?                                                   then value.kind.array_ref?
+      in .none?, .no_func?, .no_extern?, .no_exn?, .no_wait_queue? then false
       end
     end
 
@@ -79,6 +79,7 @@ module Awsm::Runtime
       when .extern_ref?
         # It may have been converted from an object.
         TypeInfos.shared?(Pointer(Abi::ObjectHeader).new(word).value.type) if word & 3 == 0
+      when .wait_queue_ref? then true
       end
     end
 
@@ -99,10 +100,11 @@ module Awsm::Runtime
         return resolved(types)[index].kind.function? ? Value::Kind::FuncRef : Value::Kind::AnyRef
       end
       case heap_type.abstract_type.not_nil!.top
-      when .func?   then Value::Kind::FuncRef
-      when .extern? then Value::Kind::ExternRef
-      when .exn?    then Value::Kind::ExnRef
-      else               Value::Kind::AnyRef
+      when .func?       then Value::Kind::FuncRef
+      when .extern?     then Value::Kind::ExternRef
+      when .exn?        then Value::Kind::ExnRef
+      when .wait_queue? then Value::Kind::WaitQueueRef
+      else                   Value::Kind::AnyRef
       end
     end
 

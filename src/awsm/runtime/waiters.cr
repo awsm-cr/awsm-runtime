@@ -4,7 +4,7 @@ module Awsm::Runtime
   # :nodoc:
   #
   # Fibers that wait for a `memory.atomic.notify` on a shared memory, whatever
-  # store or thread they belong to.
+  # store or thread they belong to, or for a `waitqueue.notify`.
   class Waiters
     # What `memory.atomic.wait32` and `wait64` return.
     enum Outcome
@@ -73,6 +73,16 @@ module Awsm::Runtime
       end
       woken.each(&.channel.send(nil))
       woken.size.to_u64
+    end
+
+    # Whether nothing is left of anyone who waited. Only for tests.
+    def empty? : Bool
+      @lock.read { @queues.empty? }
+    end
+
+    # Number of fibers that wait. Only for tests.
+    def size : Int32
+      @lock.read { @queues.each_value.sum(&.size) }
     end
 
     # Returns false if *waiter* was notified in the meantime.

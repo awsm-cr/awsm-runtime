@@ -25,14 +25,42 @@ module Awsm::Runtime
     # Meaning of type indices in `type`.
     getter types : Types::ResolvedTypes?
 
+    # Creates a global that contains *value*. Raises `Error::RuntimeError` for a type
+    # that is thread-local, see `.thread_local`.
     def self.new(type : Types::GlobalType, value : Value) : Global
+      raise Error::RuntimeError.new("a thread-local global needs a store") if type.thread_local?
       new(type, nil, TypeInfos::NONE, nil).tap(&.write(value))
+    end
+
+    # Creates a global for the instances of *store* that every thread has its own of,
+    # of the shared-everything-threads proposal. A thread is a fiber. For each it
+    # begins with zero or null, and when the fiber ends, its value is gone.
+    # `#value` and `#value=` are about that of the fiber that calls them.
+    #
+    # References in it have to be shared. Raises `Error::RuntimeError` for others, and
+    # for those that cannot be null.
+    #
+    # ```
+    # depth = Awsm::Runtime::Global.thread_local(store, Awsm::Types::ValueType::I32)
+    # depth.value = Awsm::Value.i32(2)
+    # spawn { depth.value } # => i32(0)
+    # ```
+    def self.thread_local(store : Store, value_type : Types::ValueType, *, mutable : Bool = true) : Global
+      types = store.registry.resolve(Types::TypeSection.new)
+      if (ref = value_type.ref_type) && (!ref.nullable? || ref.heap_type.concrete? || !types.shareable?(value_type))
+        raise Error::RuntimeError.new("#{value_type} cannot be the type of a thread-local global")
+      end
+      new(Types::GlobalType.new(value_type, mutable, thread_local: true), nil, store.infos, store)
     end
 
     # Whether several threads can use the global at the same time.
     def shared? : Bool
       @type.shared?
     end
+
+    # :nodoc:
+    # Where threads keep the value of a thread-local global.
+    getter! place : ThreadLocals::Place
 
     # :nodoc:
     def initialize(@type : Types::GlobalType, @types : Types::ResolvedTypes?, @infos : TypeInfos, store : Store?)
@@ -45,6 +73,23 @@ module Awsm::Runtime
       # because the struct has no pointers.
       @cell = GC.malloc(sizeof(Abi::Global)).as(Abi::Global*)
       @vector = Sync::RWLock.new if shared? && @type.mutable && @type.value_type.v128?
+      if @type.thread_local? && store
+        @place = place = store.thread_locals.add
+        @cell.value.low = place.offset
+      end
+    end
+
+    # The value of the current thread, or nil if it has none yet and *create* is not
+    # set.
+    private def thread_cell(create : Bool) : UInt64*?
+      locals = store?.not_nil!.thread_locals
+      fiber = Fiber.current
+      block = locals.find(fiber)
+      if place.offset >= block.value.size
+        return unless create
+        block = locals.grow(fiber, place.offset, UInt64::MAX)
+      end
+      (block.value.base + place.offset).as(UInt64*)
     end
 
     # Protects the two halves of a vector that several threads may use.
@@ -53,7 +98,8 @@ module Awsm::Runtime
     # :nodoc:
     # Copies the contents to *slots*, one or two.
     def load(slots : UInt64*) : Nil
-      cell = @cell.as(UInt64*)
+      cell = @place ? thread_cell(create: false) : @cell.as(UInt64*)
+      return slots.clear(@type.value_type.v128? ? 2 : 1) unless cell
       if lock = @vector
         lock.read { slots.copy_from(cell, 2) }
       else
@@ -65,7 +111,7 @@ module Awsm::Runtime
     # :nodoc:
     # Replaces the contents by *slots*, one or two.
     def store(slots : UInt64*) : Nil
-      cell = @cell.as(UInt64*)
+      cell = @place ? thread_cell(create: true).not_nil! : @cell.as(UInt64*)
       if lock = @vector
         lock.write { cell.copy_from(slots, 2) }
       else
@@ -109,6 +155,7 @@ module Awsm::Runtime
     # Prepares for being imported by an instance of *store*. Returns false if that
     # is not possible. Any number of stores can share a number.
     def join(store : Store) : Bool
+      return store?.same?(store) if @place
       return true unless references?
       claim_for(store) do
         next false unless store.infos.include?(read)

@@ -189,8 +189,9 @@ module Awsm::Runtime
       mod.tables.each { |table| add(Table.new(table.table_type, @types, @store.infos, @limits.max_table_elements, claim, @store)) }
       mod.globals.each do |global|
         type = global.global_type
-        cell = Global.new(type, @types, @store.infos, type.value_type.ref_type ? @store : nil)
-        evaluate(global.init, type.value_type, cell.cell.as(UInt64*))
+        cell = Global.new(type, @types, @store.infos, type.value_type.ref_type || type.thread_local? ? @store : nil)
+        # Those of threads begin with zeros, which is what they have to be initialized to.
+        evaluate(global.init, type.value_type, cell.cell.as(UInt64*)) unless type.thread_local?
         add(cell)
       end
       mod.tables.each_with_index(@tables.size - mod.tables.size) do |table, index|
@@ -254,7 +255,7 @@ module Awsm::Runtime
         when AST::RefFuncInstruction  then return result.value = function_pointer(inst.func_idx).address
         when AST::VarInstruction
           if inst.opcode.global_get?
-            return result.copy_from(@globals[inst.index].cell.as(UInt64*), 2)
+            return @globals[inst.index].load(result)
           end
         end
       end

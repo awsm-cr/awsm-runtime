@@ -13,6 +13,8 @@ module Awsm::Runtime
 
     # Type of all exceptions.
     getter exception : Abi::TypeInfo* = TypeInfos.allocate(JIT::ObjectKind::Exception, UInt64::MAX, [] of Abi::TypeInfo*, false)
+    # Type of all managed wait queues, which are always shared.
+    getter wait_queue : Abi::TypeInfo* = TypeInfos.allocate(JIT::ObjectKind::WaitQueue, UInt64::MAX, [] of Abi::TypeInfo*, true)
 
     def [](type : Types::CanonicalType) : Abi::TypeInfo*
       known = @lock.read { @infos[type.id]? }
@@ -37,14 +39,14 @@ module Awsm::Runtime
     # and so belongs to the store. Always true if it refers to neither.
     def include?(value : Value) : Bool
       return true if value.null?
-      return true unless value.kind.func_ref? || value.kind.struct_ref? || value.kind.array_ref? || value.kind.exn_ref?
+      return true unless value.kind.func_ref? || value.kind.struct_ref? || value.kind.array_ref? || value.kind.exn_ref? || value.kind.wait_queue_ref?
       info = Pointer(Abi::ObjectHeader).new(value.low_bits).value.type
-      info == @exception || @lock.read { @infos[info.value.id]? } == info
+      info == @exception || info == @wait_queue || @lock.read { @infos[info.value.id]? } == info
     end
 
     # Addresses of all types so far.
     def addresses : Set(UInt64)
-      addresses = Set{@exception.address}
+      addresses = Set{@exception.address, @wait_queue.address}
       @lock.read { @infos.each { |info| addresses << info.address unless info.null? } }
       addresses
     end

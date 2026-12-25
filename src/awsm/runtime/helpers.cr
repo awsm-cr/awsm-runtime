@@ -146,13 +146,8 @@ rescue error
       address = atomic_address(memory, slots[0], slots[3], size)
       expected = slots[1]
       cell = memory.at(address, size)
-      slots[0] = activation.wait(memory, address, slots[2].to_i64!) do
-        if size == 4
-          Atomic::Ops.load(cell.as(UInt32*), :sequentially_consistent, true) == expected.to_u32!
-        else
-          Atomic::Ops.load(cell.as(UInt64*), :sequentially_consistent, true) == expected
-        end
-      end
+      waiters = memory.waiters || raise Traps.for(JIT::TrapCode::UnsharedWait)
+      slots[0] = activation.wait(waiters, address, slots[2].to_i64!) { ControlWord.equal?(cell, size, expected) }
     end
 
     helper MemoryNotify do
@@ -301,6 +296,37 @@ rescue error
 
     helper VectorSet do
       instance.globals[immediate].store(slots)
+    end
+
+    helper ThreadLocalNew do
+      locals = instance.store.thread_locals
+      offset = instance.globals[immediate].place.offset
+      context.value.thread_locals = locals.grow(Fiber.current, offset, instance.limits.max_total_memory)
+    end
+
+    # :section: Managed wait queues
+
+    helper QueueNew do
+      slots[0] = WaitQueues.allocate(instance.store.infos, instance.store.object_memory, instance.limits.max_object_memory).address
+    end
+
+    # The timeout is on top, and the expected value below it.
+    helper QueueWait do
+      opcode, index, field = JIT::Helper.unpack_wait(immediate)
+      cell, size = ControlWord.find(instance, opcode, index, field, slots)
+      queue = opcode.struct_wait? || opcode.array_wait? ? slots[1] : slots[0]
+      raise Traps.for(JIT::TrapCode::NullReference) if queue == 0
+      top = opcode.array_wait? ? 4 : (opcode.global_wait? ? 2 : 3)
+      expected = slots[top - 1]
+      slots[0] = activation.wait(instance.store.wait_queues[queue], queue, slots[top].to_i64!) do
+        ControlWord.equal?(cell, size, expected)
+      end
+    end
+
+    helper QueueNotify do
+      queue = slots[0]
+      raise Traps.for(JIT::TrapCode::NullReference) if queue == 0
+      slots[0] = instance.store.wait_queues[queue].notify(queue, slots[1].to_u32!)
     end
 
     # Addresses of helpers and stubs, for `JIT::Abi::Context#table`.
