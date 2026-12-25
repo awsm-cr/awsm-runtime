@@ -9,6 +9,7 @@ This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](
 - Passes the complete [official testsuite](https://github.com/awsm-cr/awsm/tree/main/conformance), which CI runs with every change.
 - Limits instructions, stack, memories, tables and garbage collected objects, each and in total for a store.
 - Host functions can block: only the calling fiber waits.
+- Supports the threads proposal: shared memories, atomic instructions, and waiting for them.
 - Garbage collected objects are managed by Crystal's own collector.
 
 It is new and has not been audited, so be careful with modules you do not trust.
@@ -52,6 +53,40 @@ memory.write(0, 42_u32)
 ```
 
 To create many instances of a module, wrap it in a `CompiledModule` once. Its instances share machine code.
+
+### Threads
+
+A shared memory can be imported by instances in several stores, and these can run at the same time. Give every thread a store of its own.
+
+```crystal
+require "awsm-runtime"
+require "awsm-wat"
+
+mod = Awsm::Runtime::CompiledModule.new(Awsm::Text::Parser.parse(<<-WAT))
+  (module
+    (import "env" "memory" (memory 1 1 shared))
+    (func (export "count")
+      (drop (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))))
+  WAT
+
+memory = Awsm::Runtime::Memory.new(Awsm::Types::Limits.new(1, 1), shared: true)
+threads = Fiber::ExecutionContext::Parallel.new("guests", 4)
+done = Channel(Nil).new
+8.times do
+  threads.spawn do
+    linker = Awsm::Runtime::Linker.new
+    linker.define("env", "memory", memory)
+    Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod, linker).call("count")
+    done.send(nil)
+  end
+end
+8.times { done.receive }
+puts memory.read(Int32, 0) # 8
+```
+
+`memory.atomic.wait32` and `wait64` only block the fiber. They end when another instance notifies the address, whatever store or thread it is in, after their timeout, or when `Store#interrupt` is called. With `max_instructions`, waiting costs one instruction per nanosecond, so it cannot take forever.
+
+awsm does not start threads for guests. Interfaces that do, such as `wasi-threads`, are not provided.
 
 ### Errors
 
