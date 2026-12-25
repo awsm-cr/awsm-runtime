@@ -188,9 +188,21 @@ class Fiber
   property awsm_store : Awsm::Runtime::Store?
 
   # :nodoc:
+  # Lets go of everything that the block of the fiber refers to, once it has
+  # ended. Schedulers remember hundreds of the last fibers they ran. If those had
+  # worked on requests, all their stores and memories would remain.
+  def awsm_forget : Nil
+    @proc = Proc(Void).new { }
+    @awsm_stack = nil
+    @awsm_meter = nil
+    @awsm_work = nil
+  end
+
+  # :nodoc:
   # See `Awsm::Runtime::Exclusion`. Everything that blocks a fiber ends up here.
   def self.suspend : Nil
     fiber = current
+    fiber.awsm_forget if fiber.dead?
     if store = fiber.awsm_store
       store.suspend(fiber) { previous_def }
     else

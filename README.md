@@ -7,7 +7,7 @@ Runs WebAssembly 3.0 modules in pure Crystal. All code is compiled to machine co
 This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](https://github.com/awsm-cr/awsm-wasm) or [`awsm-wat`](https://github.com/awsm-cr/awsm-wat), or use [`awsm`](https://github.com/awsm-cr/awsm), which has everything including WASI.
 
 - Passes the complete [official testsuite](https://github.com/awsm-cr/awsm/tree/main/conformance), which CI runs with every change.
-- Limits instructions, work of compiling, stack, memories, tables and garbage collected objects, each and in total for a store.
+- Limits instructions, work of compiling, stack, memories, tables and garbage collected objects, each and in total for a store. A `MemoryBudget` limits the memory of several stores together.
 - Host functions can block: only the calling fiber waits.
 - Supports the threads proposal: shared memories, atomic instructions, and waiting for them.
 - Supports most of the unfinished proposal shared-everything-threads, if you allow it.

@@ -9,26 +9,59 @@ module Awsm::Runtime
   class ObjectMemory
     # Bytes in use at the last measurement, and allocated since.
     @used = Atomic(UInt64).new(0_u64)
+    # Bytes that may be in use without asking *claim* for more.
+    @granted = Atomic(UInt64).new(UInt64::MAX)
+    # Times that the memory in use was measured.
+    @surveys = Atomic(UInt32).new(0_u32)
     @lock = Sync::RWLock.new
 
-    def initialize(@infos : TypeInfos)
+    # Asks for so much at a time.
+    private CHUNK = 1_u64 << 20
+
+    # *claim* has to agree as well.
+    def initialize(@infos : TypeInfos, @claim : Space::Claim? = nil)
+      @granted.set(0_u64) if @claim
     end
 
     # Accounts for *size* more bytes. Traps if the store would exceed *limit*.
     def reserve(size : UInt64, limit : UInt64) : Nil
-      return if @used.add(size) + size <= limit
+      surveys = @surveys.get
+      return if @used.add(size) + size <= Math.min(limit, @granted.get)
       @lock.write do
-        # Another thread may have measured in the meantime.
-        return if @used.add(size) + size <= limit
+        # Another thread may have measured in the meantime, and missed this.
+        total = @surveys.get == surveys ? @used.get : @used.add(size) + size
+        return if total <= limit && granted?(total)
+        @surveys.add(1)
         @used.set(0_u64)
         live = measure
+        shrink(live + size)
         # Without room for a while, every allocation would have to measure again.
-        if live + size > limit - limit // 8
+        if live + size > limit - limit // 8 || !granted?(live + size)
           @used.add(live)
           raise Error::Trap.new("out of garbage collected memory")
         end
         @used.add(live + size)
       end
+    end
+
+    # Makes sure that *total* bytes may be in use.
+    private def granted?(total : UInt64) : Bool
+      granted = @granted.get
+      return true if total <= granted || !(claim = @claim)
+      missing = total - granted
+      added = {Math.max(missing, CHUNK), missing}.find { |amount| claim.grow(amount) } || return false
+      @granted.add(added)
+      true
+    end
+
+    # Gives back most of what is not needed for *total* bytes.
+    private def shrink(total : UInt64) : Nil
+      claim = @claim || return
+      spare = @granted.get
+      return if spare <= total + CHUNK
+      spare -= total + CHUNK
+      @granted.sub(spare)
+      claim.shrink(spare)
     end
 
     {% if flag?(:gc_none) %}

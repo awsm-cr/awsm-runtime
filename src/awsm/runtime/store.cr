@@ -41,18 +41,34 @@ module Awsm::Runtime
     # Counts memories and tables, together with those of `#sibling`s.
     getter space : Space
 
+    # :nodoc:
+    getter memory_budget : MemoryBudget?
+
     # Creates a store that shares nothing with others.
     def self.new : Store
-      new(Space.new, WorkLimit.new)
+      new(nil)
     end
 
-    # *compile_work* counts what is compiled for siblings, too.
-    protected def initialize(@space : Space, @compile_work : WorkLimit)
-      @object_memory = ObjectMemory.new(@infos)
+    # Creates a store whose memory also counts for *memory_budget*, which others
+    # may share.
+    def self.new(memory_budget : MemoryBudget?) : Store
+      new(memory_budget, Space.new(memory_budget), WorkLimit.new)
+    end
+
+    # *space* and *compile_work* also count what siblings use.
+    protected def initialize(@memory_budget : MemoryBudget?, @space : Space, @compile_work : WorkLimit)
+      @object_memory = ObjectMemory.new(@infos, claim?)
       # Generated code loads the bounds of the first memory of whatever
       # instance it enters, so there must be one.
       @host_instance = Pointer(Abi::Instance).malloc(1)
       @host_instance.value.memory0 = Pointer(Abi::Memory).malloc(1)
+    end
+
+    # :nodoc:
+    # Accounts for memory other than memories and tables, or nil if nothing
+    # limits it.
+    def claim? : Space::Claim?
+      @memory_budget.try { |budget| Space::Claim.new(Space.new(budget), UInt64::MAX) }
     end
 
     # Stops WebAssembly in this store for good: running and later calls raise
@@ -80,7 +96,7 @@ module Awsm::Runtime
     # and `#max_compile_work` apply to all siblings together. Interrupting one does
     # not interrupt others.
     def sibling : Store
-      Store.new(@space, @compile_work)
+      Store.new(@memory_budget, @space, @compile_work)
     end
 
     # :nodoc:
