@@ -1,6 +1,7 @@
 require "sync/rw_lock"
 require "./type_info"
 require "./object_memory"
+require "./space"
 
 module Awsm::Runtime
   # Everything that a group of instances may share. References and functions can
@@ -12,6 +13,8 @@ module Awsm::Runtime
     getter infos = TypeInfos.new
     # :nodoc:
     getter object_memory : ObjectMemory
+    # :nodoc:
+    getter space = Space.new
     # :nodoc:
     # Instance that host functions belong to.
     getter host_instance : Abi::Instance*

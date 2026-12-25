@@ -20,6 +20,10 @@ module Awsm::Runtime
     # Elements that each table may have.
     getter max_table_elements : UInt64
 
+    # Bytes that all memories and tables of the store may take together when one
+    # that the instance defines is created or grows.
+    getter max_total_memory : UInt64
+
     # Bytes that the elements of one garbage collected array may take. Creating a
     # larger one traps. More than 1 GiB is never allowed.
     getter max_array_size : UInt64
@@ -31,22 +35,23 @@ module Awsm::Runtime
 
     def initialize(@max_instructions : UInt64? = nil, @max_stack_size : UInt32 = 1024_u32 * 1024,
                    @max_memory_pages : UInt64 = 65536_u64, @max_table_elements : UInt64 = 10_000_000_u64,
-                   max_array_size : UInt64 = Objects::MAX_SIZE, @max_object_memory : UInt64 = 4_u64 << 30)
+                   max_array_size : UInt64 = Objects::MAX_SIZE, @max_object_memory : UInt64 = 4_u64 << 30,
+                   @max_total_memory : UInt64 = 8_u64 << 30)
       @max_array_size = Math.min(max_array_size, Objects::MAX_SIZE)
     end
 
     # No instruction limit, memories up to 4 GiB, tables up to ten million elements,
-    # arrays up to 1 GiB, and 4 GiB for all objects.
+    # 8 GiB for all of them, arrays up to 1 GiB, and 4 GiB for all objects.
     def self.default : ExecutionLimits
       new
     end
 
     # Limits for code that is not trusted to finish: 100 million instructions,
-    # 64 MiB per memory and for all objects, ten thousand elements per table and
-    # 1 MiB per array.
+    # 64 MiB per memory and for all objects, 128 MiB for all memories and tables,
+    # ten thousand elements per table and 1 MiB per array.
     def self.strict : ExecutionLimits
       new(max_instructions: 100_000_000_u64, max_memory_pages: 1024_u64, max_table_elements: 10_000_u64, max_array_size: 1_u64 << 20,
-        max_object_memory: 64_u64 << 20)
+        max_object_memory: 64_u64 << 20, max_total_memory: 128_u64 << 20)
     end
   end
 end

@@ -65,17 +65,19 @@ module Awsm::Runtime
 
     # Creates a table filled with *value*, or null.
     def self.new(type : Types::TableType, value : Value? = nil) : Table
-      table = new(type, nil, TypeInfos::NONE, ExecutionLimits.default.max_table_elements)
+      table = new(type, nil, TypeInfos::NONE, ExecutionLimits.default.max_table_elements, Space::Claim.unlimited)
       table.fill(0_u64, value, table.size) if value
       table
     end
 
     # :nodoc:
-    def initialize(@type : Types::TableType, @types : Types::ResolvedTypes?, @infos : TypeInfos, @max_elements : UInt64)
+    def initialize(@type : Types::TableType, @types : Types::ResolvedTypes?, @infos : TypeInfos, @max_elements : UInt64,
+                   @claim : Space::Claim)
       limits = @type.limits
       if limits.min > @max_elements
         raise Error::RuntimeError.new("Table of #{limits.min} elements exceeds the limit of #{@max_elements}")
       end
+      @claim.grow!(limits.min * sizeof(Void*))
       @capacity = limits.min
       @cell = Pointer(Abi::Table).malloc(1)
       @cell.value.base = Pointer(Void*).malloc(limits.min)
@@ -119,7 +121,9 @@ module Awsm::Runtime
       return if delta > Math.min(@type.limits.max || UInt64::MAX, @max_elements) &- old || old > @max_elements
       size = old + delta
       if size > @capacity
-        @capacity = Math.max(size, Math.min(@capacity * 2, @max_elements))
+        capacity = Math.max(size, Math.min(@capacity * 2, @max_elements))
+        return unless @claim.grow((capacity - @capacity) * sizeof(Void*))
+        @capacity = capacity
         base = Pointer(Void*).malloc(@capacity)
         base.copy_from(@cell.value.base, old)
         @cell.value.base = base

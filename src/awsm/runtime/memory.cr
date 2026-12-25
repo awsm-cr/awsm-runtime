@@ -22,7 +22,12 @@ module Awsm::Runtime
     @max_pages : UInt64
 
     # Creates a zeroed memory. *max_pages* bounds it in addition to *limits*.
-    def initialize(@limits : Types::Limits, max_pages : UInt64 = MAX_PAGES)
+    def self.new(limits : Types::Limits, max_pages : UInt64 = MAX_PAGES) : Memory
+      new(limits, max_pages, Space::Claim.unlimited)
+    end
+
+    # :nodoc:
+    def initialize(@limits : Types::Limits, max_pages : UInt64, @claim : Space::Claim)
       max_pages = Math.min(max_pages, MAX_PAGES) unless @limits.memory64?
       if @limits.min > max_pages
         raise Error::RuntimeError.new("Memory of #{@limits.min} pages exceeds the limit of #{max_pages}")
@@ -32,8 +37,12 @@ module Awsm::Runtime
       raise out_of_memory if @max_pages > UInt64::MAX // PAGE_SIZE
       @lock = Sync::RWLock.new
       return if @max_pages == 0
+      @claim.grow!(@limits.min * PAGE_SIZE)
       @cell.value.base = reserve(@max_pages * PAGE_SIZE)
-      commit(@limits.min) || raise out_of_memory
+      return if commit(@limits.min)
+      # An object that was not completed is not finalized.
+      Asm::LibMap.munmap(@cell.value.base.as(Void*), @reserved)
+      raise out_of_memory
     end
 
     private def out_of_memory : Error::RuntimeError
@@ -86,7 +95,11 @@ module Awsm::Runtime
       @lock.write do
         old = size
         next if delta < 0 || delta > @max_pages - old
-        old if commit(old + delta.to_u64)
+        added = delta.to_u64 * PAGE_SIZE
+        next unless @claim.grow(added)
+        next old if commit(old + delta.to_u64)
+        @claim.shrink(added)
+        nil
       end
     end
 

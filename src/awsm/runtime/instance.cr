@@ -172,11 +172,11 @@ module Awsm::Runtime
         cell.value.index = index.to_u32
         cell.value.countdown = JIT::ModuleCode::OPTIMIZE_AFTER
       end
-      mod.memories.each { |type| add(Memory.new(type.limits, @limits.max_memory_pages)) }
+      mod.memories.each { |type| add(Memory.new(type.limits, @limits.max_memory_pages, claim)) }
       mod.tags.each do |tag|
         add(Tag.new(@store, mod.types.func_type(tag.type_idx), @types[tag.type_idx], @types))
       end
-      mod.tables.each { |table| add(Table.new(table.table_type, @types, @store.infos, @limits.max_table_elements)) }
+      mod.tables.each { |table| add(Table.new(table.table_type, @types, @store.infos, @limits.max_table_elements, claim)) }
       mod.globals.each do |global|
         type = global.global_type
         cell = Global.new(type, @types, @store.infos)
@@ -189,6 +189,11 @@ module Awsm::Runtime
         @tables[index].fill(0_u64, Pointer(Void).new(value), @tables[index].size)
       end
       mod.elements.each { |segment| @elements << references(segment) }
+    end
+
+    # Accounts for one memory or table.
+    private def claim : Space::Claim
+      Space::Claim.new(@store.space, @limits.max_total_memory)
     end
 
     private def references(segment : AST::Element) : Slice(Void*)
