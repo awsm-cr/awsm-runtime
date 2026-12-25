@@ -1,3 +1,4 @@
+require "./reservation"
 require "./waiters"
 
 module Awsm::Runtime
@@ -5,6 +6,13 @@ module Awsm::Runtime
   #
   # Address space for the maximum size is reserved up front, so growing never
   # moves the contents and pages use no physical memory until they are touched.
+  #
+  # A memory with 32-bit addresses always reserves a little more than 4 GiB,
+  # whatever its maximum is, because that also keeps speculative execution inside.
+  # If the process has no room for that, creating a memory raises
+  # `Error::RuntimeError`. A limit on address space (`ulimit -v`) must allow it. A
+  # process usually has room for about 32,000 such memories, but only for about 120
+  # on systems that give it 39 bits of address space, like some for small Arm boards.
   #
   # ```
   # memory = Awsm::Runtime::Memory.new(Awsm::Types::Limits.new(1, 2))
@@ -31,7 +39,11 @@ module Awsm::Runtime
 
     # :nodoc:
     getter cell : Abi::Memory*
-    @reserved = 0_u64
+    # :nodoc:
+    # How many bytes from the base on belong to the memory, accessible or not.
+    getter reserved = 0_u64
+    # How many of these may be accessible: more than the size if growing failed.
+    @used = 0_u64
     @max_pages : UInt64
     # :nodoc:
     # Fibers waiting for a `memory.atomic.notify`, if the memory is shared.
@@ -57,31 +69,20 @@ module Awsm::Runtime
       @cell = Pointer(Abi::Memory).malloc(1)
       raise out_of_memory if @max_pages > UInt64::MAX // PAGE_SIZE
       @lock = Sync::RWLock.new
-      return if @max_pages == 0
+      space = @limits.memory64? ? @max_pages * PAGE_SIZE : JIT::RESERVED_MEMORY
+      return if space == 0
       @claim.grow!(@limits.min * PAGE_SIZE)
-      @cell.value.base = reserve(@max_pages * PAGE_SIZE)
+      @cell.value.base = Reservation.take(space) || raise out_of_memory
+      @reserved = space
       return if commit(@limits.min)
       # An object that was not completed is not finalized.
-      Asm::LibMap.munmap(@cell.value.base.as(Void*), @reserved)
+      finalize
       raise out_of_memory
     end
 
     private def out_of_memory : Error::RuntimeError
-      Error::RuntimeError.new("Not enough address space for a memory of #{@limits.min} pages")
-    end
-
-    private def reserve(size : UInt64) : UInt8*
-      flags = Asm::LibMap::MAP_PRIVATE | Asm::LibMap::MAP_ANON | Asm::LibMap::MAP_RESERVE
-      2.times do
-        address = Asm::LibMap.mmap(Pointer(Void).null, size, Asm::LibMap::PROT_NONE, flags, -1, 0)
-        if address.address != UInt64::MAX
-          @reserved = size
-          return address.as(UInt8*)
-        end
-        # Memories that are no longer used may still hold address space.
-        GC.collect
-      end
-      raise out_of_memory
+      least = " (at least #{JIT::RESERVED_MEMORY} bytes)" unless @limits.memory64?
+      Error::RuntimeError.new("Not enough address space for a memory of #{@limits.min} pages#{least}")
     end
 
     # Makes the first *pages* accessible.
@@ -89,6 +90,7 @@ module Awsm::Runtime
       size = pages * PAGE_SIZE
       old = byte_size
       return true if size == old
+      @used = size
       access = Asm::LibMap::PROT_READ | Asm::LibMap::PROT_WRITE
       return false if Asm::LibMap.mprotect((@cell.value.base + old).as(Void*), size - old, access) != 0
       # Whoever sees the new size, in generated code too, can use the pages.
@@ -173,7 +175,8 @@ module Awsm::Runtime
 
     # :nodoc:
     def finalize
-      Asm::LibMap.munmap(@cell.value.base.as(Void*), @reserved) if @reserved > 0
+      Reservation.give(@cell.value.base, @reserved, @used) if @reserved > 0
+      @reserved = 0_u64
     end
   end
 end
