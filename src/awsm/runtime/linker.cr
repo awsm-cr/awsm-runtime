@@ -152,6 +152,9 @@ module Awsm::Runtime
         fail(import, "belongs to another store")
       end
       fail(import, "incompatible import type") unless matches?(value, import.descriptor, types)
+      if (value.is_a?(Table) || value.is_a?(Global)) && !value.join(store)
+        fail(import, "belongs to another store")
+      end
       value
     end
 

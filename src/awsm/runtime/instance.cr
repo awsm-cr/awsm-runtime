@@ -50,8 +50,8 @@ module Awsm::Runtime
     # `Error::Trap` if a segment does not fit or the start function traps, and
     # `Error::RuntimeError` if the module needs more than *limits* allow.
     def initialize(@store : Store, @compiled : CompiledModule, linker : Linker = Linker.new, @limits : ExecutionLimits = ExecutionLimits.default)
-      mod = @compiled.module
       @code = @compiled.code(metered: !@limits.max_instructions.nil?)
+      mod = @compiled.module
       @types = @store.registry.resolve(mod.types)
       @layout = @compiled.info.layout
       @raw = GC.malloc(@layout.size).as(Abi::Instance*)
@@ -59,12 +59,14 @@ module Awsm::Runtime
       @elements = Array(Slice(Void*)).new(mod.elements.size)
       @raw.value.owner = Pointer(Void).new(object_id)
       @types.each_with_index { |type, i| slot(@layout.types, i).value = @store.infos[type].as(Void*) }
-      import(mod, linker)
-      define(mod)
-      mod.exports.each { |export| @exports[export.name] = entity(export) }
-      initialize_tables(mod)
-      initialize_memories(mod)
-      mod.start.try { |index| function(index).call }
+      @store.synchronize do
+        import(mod, linker)
+        define(mod)
+        mod.exports.each { |export| @exports[export.name] = entity(export) }
+        initialize_tables(mod)
+        initialize_memories(mod)
+        mod.start.try { |index| function(index).call }
+      end
     end
 
     # Calls an exported function.
@@ -176,10 +178,10 @@ module Awsm::Runtime
       mod.tags.each do |tag|
         add(Tag.new(@store, mod.types.func_type(tag.type_idx), @types[tag.type_idx], @types))
       end
-      mod.tables.each { |table| add(Table.new(table.table_type, @types, @store.infos, @limits.max_table_elements, claim)) }
+      mod.tables.each { |table| add(Table.new(table.table_type, @types, @store.infos, @limits.max_table_elements, claim, @store)) }
       mod.globals.each do |global|
         type = global.global_type
-        cell = Global.new(type, @types, @store.infos)
+        cell = Global.new(type, @types, @store.infos, type.value_type.ref_type ? @store : nil)
         evaluate(global.init, type.value_type, cell.cell.as(UInt64*))
         add(cell)
       end

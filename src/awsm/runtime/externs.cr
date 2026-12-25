@@ -9,7 +9,11 @@ module Awsm::Runtime
   # counter.value = Awsm::Value.i32(2)
   # counter.value.as_i32 # => 2
   # ```
+  #
+  # If it holds references, it can only be used in one store.
   class Global
+    include Owned
+
     getter type : Types::GlobalType
     # :nodoc:
     getter cell : Abi::Global*
@@ -18,11 +22,16 @@ module Awsm::Runtime
     getter types : Types::ResolvedTypes?
 
     def self.new(type : Types::GlobalType, value : Value) : Global
-      new(type, nil, TypeInfos::NONE).tap(&.initial_value=(value))
+      new(type, nil, TypeInfos::NONE, nil).tap(&.write(value))
     end
 
     # :nodoc:
-    def initialize(@type : Types::GlobalType, @types : Types::ResolvedTypes?, @infos : TypeInfos)
+    def initialize(@type : Types::GlobalType, @types : Types::ResolvedTypes?, @infos : TypeInfos, store : Store?)
+      if store
+        @owner.set(store)
+      elsif references?
+        @unowned = Sync::RWLock.new
+      end
       # `Pointer.malloc` would return memory that is not scanned for references,
       # because the struct has no pointers.
       @cell = GC.malloc(sizeof(Abi::Global)).as(Abi::Global*)
@@ -30,20 +39,41 @@ module Awsm::Runtime
 
     # The current value.
     def value : Value
+      owned { read }
+    end
+
+    private def read : Value
       Slots.read(@cell.as(UInt64*), @type.value_type, @types)
+    end
+
+    private def references? : Bool
+      !@type.value_type.ref_type.nil?
     end
 
     # Changes the value of a mutable global.
     def value=(value : Value) : Value
       raise Error::RuntimeError.new("Global is immutable") unless @type.mutable
-      self.initial_value = value
+      write(value)
+    end
+
+    protected def write(value : Value) : Value
+      owned do
+        Slots.check(value, @type.value_type, @types, @infos)
+        Slots.write(@cell.as(UInt64*), value)
+      end
+      value
     end
 
     # :nodoc:
-    def initial_value=(value : Value) : Value
-      Slots.check(value, @type.value_type, @types, @infos)
-      Slots.write(@cell.as(UInt64*), value)
-      value
+    # Prepares for being imported by an instance of *store*. Returns false if that
+    # is not possible. Any number of stores can share a number.
+    def join(store : Store) : Bool
+      return true unless references?
+      claim_for(store) do
+        next false unless store.infos.include?(read)
+        @infos = store.infos
+        true
+      end
     end
   end
 
@@ -55,7 +85,11 @@ module Awsm::Runtime
   # table[0].as_extern_ref # => 7
   # table.grow(1)          # => 2
   # ```
+  #
+  # A table can only be used in one store: the first that imports it.
   class Table
+    include Owned
+
     # :nodoc:
     getter cell : Abi::Table*
     # :nodoc:
@@ -65,14 +99,15 @@ module Awsm::Runtime
 
     # Creates a table filled with *value*, or null.
     def self.new(type : Types::TableType, value : Value? = nil) : Table
-      table = new(type, nil, TypeInfos::NONE, ExecutionLimits.default.max_table_elements, Space::Claim.unlimited)
+      table = new(type, nil, TypeInfos::NONE, ExecutionLimits.default.max_table_elements, Space::Claim.unlimited, nil)
       table.fill(0_u64, value, table.size) if value
       table
     end
 
     # :nodoc:
     def initialize(@type : Types::TableType, @types : Types::ResolvedTypes?, @infos : TypeInfos, @max_elements : UInt64,
-                   @claim : Space::Claim)
+                   @claim : Space::Claim, store : Store?)
+      store ? @owner.set(store) : (@unowned = Sync::RWLock.new)
       limits = @type.limits
       if limits.min > @max_elements
         raise Error::RuntimeError.new("Table of #{limits.min} elements exceeds the limit of #{@max_elements}")
@@ -97,8 +132,25 @@ module Awsm::Runtime
 
     # Element at *index*.
     def [](index : Int) : Value
-      check(index.to_u64, 1_u64)
+      owned do
+        check(index.to_u64, 1_u64)
+        read(index.to_u64)
+      end
+    end
+
+    private def read(index : UInt64) : Value
       Slots.read((@cell.value.base + index).as(UInt64*), @type.elem_type, @types)
+    end
+
+    # :nodoc:
+    # Prepares for being imported by an instance of *store*. Returns false if that
+    # is not possible.
+    def join(store : Store) : Bool
+      claim_for(store) do
+        next false unless size.times.all? { |index| store.infos.include?(read(index)) }
+        @infos = store.infos
+        true
+      end
     end
 
     # Replaces the element at *index*.
@@ -110,9 +162,11 @@ module Awsm::Runtime
     # Adds *delta* elements and returns the old size, or nil if the table cannot
     # grow that much. New elements are null unless *value* is given.
     def grow(delta : Int, value : Value? = nil) : UInt64?
-      Slots.check(value, @type.elem_type, @types, @infos) if value
-      return if delta < 0
-      grow(delta.to_u64, value ? Pointer(Void).new(value.low_bits) : Pointer(Void).null)
+      owned do
+        Slots.check(value, @type.elem_type, @types, @infos) if value
+        next if delta < 0
+        grow(delta.to_u64, value ? Pointer(Void).new(value.low_bits) : Pointer(Void).null)
+      end
     end
 
     # :nodoc:
@@ -134,8 +188,10 @@ module Awsm::Runtime
     end
 
     protected def fill(index : UInt64, value : Value, count : UInt64) : Nil
-      Slots.check(value, @type.elem_type, @types, @infos)
-      fill(index, Pointer(Void).new(value.low_bits), count)
+      owned do
+        Slots.check(value, @type.elem_type, @types, @infos)
+        fill(index, Pointer(Void).new(value.low_bits), count)
+      end
     end
 
     # :nodoc:

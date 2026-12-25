@@ -80,6 +80,10 @@ module Awsm::Runtime
     @maximum : UInt64
 
     def self.call(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
+      function.store.synchronize { run(function, args, limits) }
+    end
+
+    private def self.run(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
       raise Interrupted.new if function.store.interrupted?
       type = function.type
       needed = minimum_stack(type)
@@ -113,6 +117,8 @@ module Awsm::Runtime
     end
 
     # Runs code that takes no arguments and leaves one word, in *instance*.
+    #
+    # The caller must be running in the store.
     def self.evaluate(code : Void*, instance : Abi::Instance*, & : UInt64* -> T) : T forall T
       limits = ExecutionLimits.default
       size = limits.max_stack_size

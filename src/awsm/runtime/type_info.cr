@@ -33,6 +33,15 @@ module Awsm::Runtime
       end
     end
 
+    # Whether the object or function that *value* refers to is of a type in here,
+    # and so belongs to the store. Always true if it refers to neither.
+    def include?(value : Value) : Bool
+      return true if value.null?
+      return true unless value.kind.func_ref? || value.kind.struct_ref? || value.kind.array_ref? || value.kind.exn_ref?
+      info = Pointer(Abi::ObjectHeader).new(value.low_bits).value.type
+      info == @exception || @lock.read { @infos[info.value.id]? } == info
+    end
+
     # Addresses of all types so far.
     def addresses : Set(UInt64)
       addresses = Set{@exception.address}

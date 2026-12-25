@@ -2,11 +2,20 @@ require "sync/rw_lock"
 require "./type_info"
 require "./object_memory"
 require "./space"
+require "./exclusion"
 
 module Awsm::Runtime
   # Everything that a group of instances may share. References and functions can
   # only be passed between instances of the same store.
+  #
+  # Fibers and threads may share a store. Only one of them runs in it at a time,
+  # and it lets others in whenever it waits: in a host function that sleeps or
+  # reads from a socket, in `memory.atomic.wait32`, or now and then while
+  # WebAssembly runs. So host functions of one store never run in parallel. Use a
+  # store for each thread to run several instances in parallel.
   class Store
+    include Exclusion
+
     # :nodoc:
     getter registry = Types::TypeRegistry.new
     # :nodoc:
@@ -63,6 +72,11 @@ module Awsm::Runtime
         raise Error::TypeMismatch.new(Value::Kind::FuncRef.to_s, reference.kind.to_s)
       end
       return if reference.null?
+      raise Error::RuntimeError.new("the function belongs to another store") unless infos.include?(reference)
+      synchronize { function_at(reference) }
+    end
+
+    private def function_at(reference : Value) : Function
       pointer = Pointer(Abi::Function).new(reference.low_bits)
       if pointer.value.host.null?
         pointer.value.instance.value.owner.as(ModuleInstance).function(pointer.value.index)

@@ -39,8 +39,10 @@ module Awsm::Runtime
 
     # Raises unless *value* may be used where *type* is expected.
     def self.check(value : Value, type : Types::ValueType, types : Types::ResolvedTypes?, infos : TypeInfos) : Nil
-      return if accepts?(value, type, types, infos)
-      raise Error::TypeMismatch.new(type.to_s, value.kind.to_s.downcase)
+      raise Error::TypeMismatch.new(type.to_s, value.kind.to_s.downcase) unless accepts?(value, type, types, infos)
+      # Whoever made it for no store in particular checks when it gets one.
+      return if !type.ref_type || infos.same?(TypeInfos::NONE) || infos.include?(value)
+      raise Error::RuntimeError.new("the reference belongs to another store")
     end
 
     private def self.accepts?(value, type, types, infos) : Bool

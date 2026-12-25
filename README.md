@@ -56,7 +56,11 @@ To create many instances of a module, wrap it in a `CompiledModule` once. Its in
 
 ### Threads
 
-A shared memory can be imported by instances in several stores, and these can run at the same time. Give every thread a store of its own.
+A shared memory can be imported by instances in several stores, and these can run at the same time.
+
+A store can be used from any fiber and thread, but only one of them runs in it at a time. The others get their turn when it waits for something in a host function, and now and then while WebAssembly runs. So host functions of one store never run in parallel. To run guests in parallel, give each a store of its own.
+
+Tables, and globals that hold references, belong to the store of the first instance that imports them. Importing them in another store raises `Error::ImportError`, and so do functions and tags. A host function that blocks its thread without letting other fibers run keeps everyone else out of the store.
 
 ```crystal
 require "awsm-runtime"
