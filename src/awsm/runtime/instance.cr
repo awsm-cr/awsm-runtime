@@ -19,9 +19,8 @@ module Awsm::Runtime
     getter raw : Abi::Instance*
     # :nodoc:
     getter types : Types::ResolvedTypes
-    # Index spaces, including imports.
-    #
     # :nodoc:
+    # Index spaces, including imports.
     getter memories = [] of Memory
     # :nodoc:
     getter tables = [] of Table
@@ -29,9 +28,8 @@ module Awsm::Runtime
     getter globals = [] of Global
     # :nodoc:
     getter tags = [] of Tag
-    # Segments, empty once dropped.
-    #
     # :nodoc:
+    # Segments, empty once dropped.
     getter data : Array(Bytes)
     # :nodoc:
     getter elements : Array(Slice(Void*))
@@ -89,9 +87,8 @@ module Awsm::Runtime
       @compiled.module
     end
 
-    # Function by index in the module, whether or not it is exported.
-    #
     # :nodoc:
+    # Function by index in the module, whether or not it is exported.
     def function(index : UInt32) : Function
       @imported_functions[index]? || (@functions[index] ||= begin
         type_index = @compiled.info.functions[index]
@@ -109,9 +106,8 @@ module Awsm::Runtime
       end
     end
 
-    # Runtime type of a type of the module.
-    #
     # :nodoc:
+    # Runtime type of a type of the module.
     def type_info(index : UInt32) : Abi::TypeInfo*
       slot(@layout.types, index).value.as(Abi::TypeInfo*)
     end

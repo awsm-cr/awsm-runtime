@@ -25,9 +25,8 @@ module Awsm::Runtime
       @expressions = {} of UInt64 => Void*
     end
 
-    # Machine code of the module, which counts instructions if *metered*.
-    #
     # :nodoc:
+    # Machine code of the module, which counts instructions if *metered*.
     def code(metered : Bool = false) : JIT::ModuleCode
       ready = @lock.read { metered ? @metered_code : @code }
       ready || @lock.write do
@@ -39,9 +38,8 @@ module Awsm::Runtime
       end
     end
 
-    # Machine code of a constant expression of the module.
-    #
     # :nodoc:
+    # Machine code of a constant expression of the module.
     def expression(body : AST::Expression, type : Types::ValueType) : Void*
       @lock.read { @expressions[body.object_id]? } || begin
         address = code.compile_expression(body, type)

@@ -16,3 +16,7 @@ require "./awsm/runtime/objects"
 require "./awsm/runtime/activation"
 require "./awsm/runtime/helpers"
 require "./awsm/runtime/instance"
+
+# WebAssembly in pure Crystal, made of the shards at https://github.com/awsm-cr.
+module Awsm
+end

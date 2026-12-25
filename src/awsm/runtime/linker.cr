@@ -1,7 +1,6 @@
 module Awsm::Runtime
-  # Conversions between values and Crystal's own types.
-  #
   # :nodoc:
+  # Conversions between values and Crystal's own types.
   module HostTypes
     def self.of(tuple : T.class) : Array(Types::ValueType) forall T
       {% begin %}
@@ -130,9 +129,8 @@ module Awsm::Runtime
       self
     end
 
-    # Types of the host functions defined for a module.
-    #
     # :nodoc:
+    # Types of the host functions defined for a module.
     def host_functions(module_name : String) : Hash(String, Types::FuncType)
       types = {} of String => Types::FuncType
       @definitions.each do |(mod, name), value|
@@ -141,10 +139,9 @@ module Awsm::Runtime
       types
     end
 
+    # :nodoc:
     # Finds the definition for *import*. Raises `Error::ImportError` if there is
     # none or its type does not match.
-    #
-    # :nodoc:
     def resolve(import : AST::Import, store : Store, types : Types::ResolvedTypes) : Extern
       value = @definitions[{import.module_name, import.name}]?
       fail(import, "unknown import") unless value

@@ -191,8 +191,7 @@ module Awsm::Runtime
 end
 
 class Fiber
-  # Instruction budget of the WebAssembly call this fiber is in.
-  #
   # :nodoc:
+  # Instruction budget of the WebAssembly call this fiber is in.
   property awsm_meter : Awsm::Runtime::Meter?
 end

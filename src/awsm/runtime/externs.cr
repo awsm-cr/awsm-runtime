@@ -13,9 +13,8 @@ module Awsm::Runtime
     getter type : Types::GlobalType
     # :nodoc:
     getter cell : Abi::Global*
-    # Meaning of type indices in `type`.
-    #
     # :nodoc:
+    # Meaning of type indices in `type`.
     getter types : Types::ResolvedTypes?
 
     def self.new(type : Types::GlobalType, value : Value) : Global
@@ -29,6 +28,7 @@ module Awsm::Runtime
       @cell = GC.malloc(sizeof(Abi::Global)).as(Abi::Global*)
     end
 
+    # The current value.
     def value : Value
       Slots.read(@cell.as(UInt64*), @type.value_type, @types)
     end
@@ -58,9 +58,8 @@ module Awsm::Runtime
   class Table
     # :nodoc:
     getter cell : Abi::Table*
-    # Meaning of type indices in `type`.
-    #
     # :nodoc:
+    # Meaning of type indices in `type`.
     getter types : Types::ResolvedTypes?
     @capacity : UInt64
 

@@ -9,9 +9,8 @@ module Awsm::Runtime
     getter registry = Types::TypeRegistry.new
     # :nodoc:
     getter infos = TypeInfos.new
-    # Instance that host functions belong to.
-    #
     # :nodoc:
+    # Instance that host functions belong to.
     getter host_instance : Abi::Instance*
 
     def initialize
