@@ -63,6 +63,8 @@ module Awsm
       in .null_exception_reference?      then "null exception reference"
       in .array_out_of_bounds?           then "out of bounds array access"
       in .cast_failure?                  then "cast failure"
+      in .unaligned_atomic?              then "unaligned atomic"
+      in .unshared_wait?                 then "expected shared memory"
       end)
     end
 

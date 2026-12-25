@@ -130,6 +130,38 @@ rescue error
       instance.data[immediate] = Bytes.empty
     end
 
+    # The operands are those of the instructions, and then the offset.
+    helper MemoryWait do
+      memory = instance.memories[low(immediate)]
+      opcode = AST::AtomicOpcode.new(high(immediate))
+      size = opcode.access_size.not_nil!
+      address = atomic_address(memory, slots[0], slots[3], size)
+      expected = slots[1]
+      cell = memory.at(address, size)
+      slots[0] = activation.wait(memory, address, slots[2].to_i64!) do
+        if size == 4
+          Atomic::Ops.load(cell.as(UInt32*), :sequentially_consistent, true) == expected.to_u32!
+        else
+          Atomic::Ops.load(cell.as(UInt64*), :sequentially_consistent, true) == expected
+        end
+      end
+    end
+
+    helper MemoryNotify do
+      memory = instance.memories[low(immediate)]
+      address = atomic_address(memory, slots[0], slots[2], 4)
+      memory.at(address, 4)
+      slots[0] = memory.waiters.try(&.notify(address, slots[1].to_u32!)) || 0_u64
+    end
+
+    # Adds the static *offset* to an address, which has to be aligned to *size*.
+    private def self.atomic_address(memory : Memory, address : UInt64, offset : UInt64, size : Int32) : UInt64
+      effective = address &+ offset
+      raise Traps.for(JIT::TrapCode::UnalignedAtomic) unless effective % size == 0
+      raise Traps.for(JIT::TrapCode::MemoryOutOfBounds) if effective < address
+      effective
+    end
+
     # :section: Tables
 
     helper TableGrow do

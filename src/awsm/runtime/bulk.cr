@@ -4,16 +4,16 @@ module Awsm::Runtime
   # Operations on ranges of memories, tables and segments.
   module Bulk
     def self.memory_fill(memory : Memory, address : UInt64, value : UInt8, size : UInt64) : Nil
-      Intrinsics.memset(bytes(memory, address, size), value, size, is_volatile: false)
+      Intrinsics.memset(memory.at(address, size), value, size, is_volatile: false)
     end
 
     def self.memory_copy(target : Memory, source : Memory, to : UInt64, from : UInt64, size : UInt64) : Nil
-      input = bytes(source, from, size)
-      bytes(target, to, size).move_from(input, size)
+      input = source.at(from, size)
+      target.at(to, size).move_from(input, size)
     end
 
     def self.memory_init(instance : ModuleInstance, memory : UInt32, segment : UInt32, to : UInt64, from : UInt64, size : UInt64) : Nil
-      target = bytes(instance.memories[memory], to, size)
+      target = instance.memories[memory].at(to, size)
       target.copy_from(data(instance, segment, from, size), size)
     end
 
@@ -41,12 +41,6 @@ module Awsm::Runtime
       elements = instance.elements[segment]
       out_of_bounds(:table) if from > elements.size || count > elements.size - from
       elements.to_unsafe + from
-    end
-
-    private def self.bytes(memory : Memory, address : UInt64, size : UInt64) : UInt8*
-      cell = memory.cell.value
-      out_of_bounds(:memory) if address > cell.size || size > cell.size - address
-      cell.base + address
     end
 
     private enum Space

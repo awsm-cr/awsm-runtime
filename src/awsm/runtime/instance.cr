@@ -172,7 +172,7 @@ module Awsm::Runtime
         cell.value.index = index.to_u32
         cell.value.countdown = JIT::ModuleCode::OPTIMIZE_AFTER
       end
-      mod.memories.each { |type| add(Memory.new(type.limits, @limits.max_memory_pages, claim)) }
+      mod.memories.each { |type| add(Memory.new(type.limits, @limits.max_memory_pages, claim, type.shared?)) }
       mod.tags.each do |tag|
         add(Tag.new(@store, mod.types.func_type(tag.type_idx), @types[tag.type_idx], @types))
       end

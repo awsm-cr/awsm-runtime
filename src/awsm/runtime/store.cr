@@ -19,6 +19,10 @@ module Awsm::Runtime
     # Instance that host functions belong to.
     getter host_instance : Abi::Instance*
 
+    # :nodoc:
+    # Closed by `#interrupt`, which wakes everyone who receives from it.
+    getter interruption = Channel(Nil).new
+
     @interrupted = Atomic(Bool).new(false)
 
     def initialize
@@ -32,7 +36,8 @@ module Awsm::Runtime
     # Stops WebAssembly in this store for good: running and later calls raise
     # `Interrupted`. Can be called from any fiber or thread.
     #
-    # Running code notices when it lets other fibers run, which it does regularly.
+    # Running code notices when it lets other fibers run, which it does regularly,
+    # and code in `memory.atomic.wait32` or `wait64` notices at once.
     # Host functions are not interrupted, only the code that called them.
     #
     # ```
@@ -44,6 +49,7 @@ module Awsm::Runtime
     # ```
     def interrupt : Nil
       @interrupted.set(true)
+      @interruption.close
     end
 
     # Whether `#interrupt` was called.

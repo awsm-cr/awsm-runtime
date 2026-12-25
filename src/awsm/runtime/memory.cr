@@ -1,3 +1,5 @@
+require "./waiters"
+
 module Awsm::Runtime
   # A linear memory.
   #
@@ -10,6 +12,17 @@ module Awsm::Runtime
   # memory.read(UInt32, 0) # => 42
   # memory.grow(1)         # => 1
   # ```
+  #
+  # A *shared* memory can be imported by instances of any number of stores, which
+  # may then run in different fibers and threads at the same time:
+  #
+  # ```
+  # memory = Awsm::Runtime::Memory.new(Awsm::Types::Limits.new(1, 2), shared: true)
+  # linker.define("env", "memory", memory)
+  # ```
+  #
+  # `#read` and `#write` are not atomic. Do not use them on something that
+  # WebAssembly may be writing at the same time.
   class Memory
     PAGE_SIZE = 65536_u64
 
@@ -20,14 +33,22 @@ module Awsm::Runtime
     getter cell : Abi::Memory*
     @reserved = 0_u64
     @max_pages : UInt64
+    # :nodoc:
+    # Fibers waiting for a `memory.atomic.notify`, if the memory is shared.
+    getter waiters : Waiters?
 
-    # Creates a zeroed memory. *max_pages* bounds it in addition to *limits*.
-    def self.new(limits : Types::Limits, max_pages : UInt64 = MAX_PAGES) : Memory
-      new(limits, max_pages, Space::Claim.unlimited)
+    # Creates a zeroed memory. *max_pages* bounds it in addition to *limits*,
+    # which need a maximum if the memory is *shared*.
+    def self.new(limits : Types::Limits, max_pages : UInt64 = MAX_PAGES, *, shared : Bool = false) : Memory
+      new(limits, max_pages, Space::Claim.unlimited, shared)
     end
 
     # :nodoc:
-    def initialize(@limits : Types::Limits, max_pages : UInt64, @claim : Space::Claim)
+    def initialize(@limits : Types::Limits, max_pages : UInt64, @claim : Space::Claim, shared : Bool)
+      if shared
+        raise Error::RuntimeError.new("Shared memory must have a maximum size") unless @limits.max
+        @waiters = Waiters.new
+      end
       max_pages = Math.min(max_pages, MAX_PAGES) unless @limits.memory64?
       if @limits.min > max_pages
         raise Error::RuntimeError.new("Memory of #{@limits.min} pages exceeds the limit of #{max_pages}")
@@ -66,17 +87,27 @@ module Awsm::Runtime
     # Makes the first *pages* accessible.
     private def commit(pages : UInt64) : Bool
       size = pages * PAGE_SIZE
-      old = @cell.value.size
+      old = byte_size
       return true if size == old
       access = Asm::LibMap::PROT_READ | Asm::LibMap::PROT_WRITE
       return false if Asm::LibMap.mprotect((@cell.value.base + old).as(Void*), size - old, access) != 0
-      @cell.value.size = size
+      # Whoever sees the new size, in generated code too, can use the pages.
+      Atomic::Ops.store(size_pointer, size, :release, true)
       true
+    end
+
+    private def size_pointer : UInt64*
+      (@cell.as(UInt8*) + offsetof(Abi::Memory, @size)).as(UInt64*)
     end
 
     # Type of the memory, with its current size as minimum.
     def type : Types::MemType
-      Types::MemType.new(Types::Limits.new(size, @limits.max, @limits.memory64?))
+      Types::MemType.new(Types::Limits.new(size, @limits.max, @limits.memory64?), shared?)
+    end
+
+    # Whether several threads may use the memory at the same time.
+    def shared? : Bool
+      !@waiters.nil?
     end
 
     # Size in pages.
@@ -86,7 +117,7 @@ module Awsm::Runtime
 
     # Size in bytes.
     def byte_size : UInt64
-      @cell.value.size
+      Atomic::Ops.load(size_pointer, :acquire, true)
     end
 
     # Adds *delta* pages of zeros and returns the old size in pages, or nil if
@@ -123,8 +154,9 @@ module Awsm::Runtime
       IO::ByteFormat::LittleEndian.encode(value, at(address, sizeof(typeof(value))).to_slice(sizeof(typeof(value))))
     end
 
+    # :nodoc:
     # Pointer to *length* bytes at *address*, which must be in bounds.
-    private def at(address : Int, length : Int) : UInt8*
+    def at(address : Int, length : Int) : UInt8*
       size = byte_size
       if address < 0 || address > size || length > size - address
         raise Traps.for(JIT::TrapCode::MemoryOutOfBounds)

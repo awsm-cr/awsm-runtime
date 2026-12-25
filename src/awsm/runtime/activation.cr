@@ -6,11 +6,12 @@ module Awsm::Runtime
   # Instructions left for a call from the host, shared with the calls that it
   # makes through host functions.
   class Meter
-    @remaining : Int64
-
     def initialize(limit : UInt64)
       @remaining = Math.min(limit, Int64::MAX.to_u64).to_i64
     end
+
+    # Work left until the call has to stop. Negative if it should have.
+    getter remaining : Int64
 
     # Work that may be done before asking again.
     def grant : Int64
@@ -184,6 +185,32 @@ module Awsm::Runtime
       Fiber.yield
       raise Interrupted.new if @store.try(&.interrupted?)
       grant
+    end
+
+    # Blocks the fiber until *address* of *memory* is notified, or for *timeout*
+    # nanoseconds unless that is negative. Returns the result of the instruction.
+    #
+    # The block tells whether to wait at all, which no notification can overtake.
+    #
+    # With a limit on instructions, waiting costs one per nanosecond, roughly
+    # what a loop would have used in that time. So every wait ends.
+    def wait(memory : Memory, address : UInt64, timeout : Int64, & : -> Bool) : UInt64
+      waiters = memory.waiters || raise Traps.for(JIT::TrapCode::UnsharedWait)
+      store = @store || raise "BUG: wait in a constant expression"
+      settle
+      budget = @meter.try(&.remaining)
+      raise GasExhausted.new if budget && budget < 0
+      limited = !budget.nil? && (timeout < 0 || timeout > budget)
+      longest = limited ? budget : (timeout if timeout >= 0)
+      started = Time.instant
+      outcome = waiters.wait(address, longest.try(&.nanoseconds), store.interruption) { yield }
+      raise Interrupted.new if store.interrupted?
+      if budget
+        @meter.try(&.consume(Math.min((Time.instant - started).total_nanoseconds, budget.to_f).to_i64))
+        raise GasExhausted.new if limited && outcome.timed_out?
+      end
+      grant
+      outcome.value.to_u64
     end
 
     # Records *error* as the reason for unwinding. An exception that
