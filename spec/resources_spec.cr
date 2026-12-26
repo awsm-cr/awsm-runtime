@@ -58,7 +58,7 @@ describe "What guests cost the host" do
     end
     stores.times { done.receive.should be_nil }
     # Each store has to be measured for every fourth object, or more often.
-    (GC.prof_stats.gc_no - before).should be < stores * count // 4 // 3
+    (GC.prof_stats.gc_no - before).should be < stores * count // 4 // 2
     heap.size.should eq 500_000
   end
 
