@@ -24,6 +24,7 @@ Add this to your `shard.yml` and run `shards install`:
 dependencies:
   awsm-runtime:
     github: awsm-cr/awsm-runtime
+    version: ~> 0.1.0
 ```
 
 ## Usage
