@@ -78,8 +78,9 @@ rescue error
 
     OPTIMIZE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
-      optimized(instance.function_pointer(index.to_u32)) do
-        compile(instance) { instance.code.optimize(index.to_i32) }
+      function = instance.function_pointer(index.to_u32)
+      unless later?(instance, function)
+        optimized(function) { compile(instance) { instance.code.optimize(index.to_i32) } }
       end
       nil
     end
@@ -89,14 +90,16 @@ rescue error
       index = low(place)
       function = instance.function_pointer(index)
       entry = Pointer(Void).null
-      optimized(function) do
-        compile(instance) do
-          entry = instance.code.enter_loop(index.to_i32, high(place)) || entry
-          instance.code.optimize(index.to_i32)
+      unless later?(instance, function)
+        optimized(function) do
+          compile(instance) do
+            entry = instance.code.enter_loop(index.to_i32, high(place)) || entry
+            instance.code.optimize(index.to_i32)
+          end
         end
+        # Without a place to go on, there is no use in asking again soon.
+        function.value.countdown = Int32::MAX if entry.null?
       end
-      # Without a place to go on, there is no use in asking again soon.
-      function.value.countdown = Int32::MAX if entry.null?
       entry
     end
 
@@ -105,13 +108,22 @@ rescue error
       NativeStack.with(NativeStack::COMPILER) { instance.store.compile(instance.limits) { block.call } }
     end
 
+    # Leaves it to another thread to optimize *function*, if possible. That does not count
+    # as work of the program, so programs whose work is limited have to do it themselves.
+    private def self.later?(instance : ModuleInstance, function : Abi::Function*) : Bool
+      return false if instance.limits.max_compile_work
+      # The other thread may change this as soon as it knows of the function.
+      JIT::FunctionReference.set_countdown(function, JIT::ModuleCode.countdown)
+      instance.code.optimize_later(function.value.index.to_i32, function)
+    end
+
     # Yields to get the optimized code of *function*.
     private def self.optimized(function : Abi::Function*, & : -> Void*) : Nil
       # If this fails, it need not be tried again soon.
       function.value.countdown = Int32::MAX
       set_code(function, yield)
       # Loops that already run have baseline code still.
-      function.value.countdown = JIT::ModuleCode.optimize_after
+      function.value.countdown = JIT::ModuleCode.countdown
     rescue
       # The baseline code keeps working.
     end
@@ -131,10 +143,8 @@ rescue error
       position.to_u64
     end
 
-    # Other threads may be calling the function.
     private def self.set_code(function : Abi::Function*, code : Void*) : Void*
-      address = function.as(UInt8*) + offsetof(Abi::Function, @code)
-      Atomic::Ops.store(address.as(UInt64*), code.address, :release, true)
+      JIT::FunctionReference.set_code(function, code)
       code
     end
 

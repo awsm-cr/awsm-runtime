@@ -36,7 +36,8 @@ module Awsm::Runtime
     # Work that validating and compiling for all instances of the store may take
     # together, in units of `Awsm::WorkLimit`, or nil for any amount. Exceeding it
     # when a function is first called raises `Error::WorkLimitExceeded`. Functions
-    # that were compiled before keep working.
+    # that were compiled before keep working. With a limit, functions are not optimized
+    # on another thread, but by the program that uses them.
     getter max_compile_work : UInt64?
 
     def initialize(@max_instructions : UInt64? = nil, @max_stack_size : UInt32 = 1024_u32 * 1024,

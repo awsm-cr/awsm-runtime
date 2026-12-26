@@ -105,10 +105,10 @@ describe "changing from baseline to optimized code" do
       {1, 2, 3, 7, 100, 299, 300, 1000}.each do |after|
         switching(after) do
           NAMES.each_with_index do |name, index|
-            outcome(instantiate(PROGRAMS, limits), name, 300).should eq(expected[index]), "#{name} after #{after}"
+            outcome(instantiate(PROGRAMS, limits, tier: Awsm::JIT::Tier::Synchronous), name, 300).should eq(expected[index]), "#{name} after #{after}"
           end
           # Functions that are optimized already, and loops that still are not.
-          instance = instantiate(PROGRAMS, limits)
+          instance = instantiate(PROGRAMS, limits, tier: Awsm::JIT::Tier::Synchronous)
           3.times do
             {"recursive", "nested", "numbers", "throwing"}.each { |name| outcome(instance, name, 300).should eq expected[NAMES.index!(name)] }
           end
@@ -118,7 +118,7 @@ describe "changing from baseline to optimized code" do
   end
 
   it "happens in a function that is only called once" do
-    instance = instantiate(PROGRAMS)
+    instance = instantiate(PROGRAMS, tier: Awsm::JIT::Tier::Synchronous)
     index = 1
     lazy = instance.code.entry(index)
     instance.call("numbers", [V.i32(10)])
@@ -133,8 +133,55 @@ describe "changing from baseline to optimized code" do
   it "happens in outer activations of a function that inner ones made hot" do
     switching(50) do
       expected = outcome(instantiate(PROGRAMS, tier: Awsm::JIT::Tier::Baseline), "recursive", 100_000)
-      outcome(instantiate(PROGRAMS), "recursive", 100_000).should eq expected
+      outcome(instantiate(PROGRAMS, tier: Awsm::JIT::Tier::Synchronous), "recursive", 100_000).should eq expected
     end
+  end
+
+  it "happens while the program runs" do
+    [nil, 1_u64 << 40].each do |gas|
+      limits = R::ExecutionLimits.new(max_instructions: gas)
+      expected = NAMES.map { |name| outcome(instantiate(PROGRAMS, limits, tier: Awsm::JIT::Tier::Baseline), name, 3000) }
+      {1, 5, 100}.each do |after|
+        switching(after) do
+          20.times do
+            instance = instantiate(PROGRAMS, limits)
+            NAMES.each_with_index { |name, index| outcome(instance, name, 3000).should eq(expected[index]), "#{name} after #{after}" unless name == "growing" }
+          end
+        end
+      end
+    end
+  end
+
+  it "reaches a loop that is running" do
+    # Only baseline code counts.
+    counts = [] of Int32
+    countdown = nil.as(Proc(Int32)?)
+    linker = R::Linker.new
+    linker.define("", "done", -> do
+      counts << countdown.not_nil!.call
+      counts.size == 100_000 || (counts.size > 1 && counts[-1] == counts[-2]) ? 1 : 0
+    end)
+    instance = instantiate(<<-WAT, linker: linker)
+      (module
+        (import "" "done" (func $done (result i32)))
+        (func (export "run") (local $n i32)
+          (loop $l
+            (local.set $n (i32.add (local.get $n) (i32.const 1)))
+            (br_if $l (i32.rem_u (local.get $n) (i32.const 1000)))
+            (br_if $l (i32.eqz (call $done))))))
+      WAT
+    countdown = -> { instance.function_pointer(1_u32).value.countdown }
+    instance.call("run")
+    counts.size.should be < 100_000
+  end
+
+  it "is up to the calling thread if work is limited" do
+    limits = R::ExecutionLimits.new(max_compile_work: 1_000_000_u64)
+    instance = instantiate(PROGRAMS, limits)
+    instance.call("numbers", [V.i32(10)])
+    baseline = instance.code.entry(1)
+    instance.call("numbers", [V.i32(100_000)])
+    instance.code.entry(1).should_not eq baseline
   end
 
   it "keeps up with memory that grows while a function is compiled" do
