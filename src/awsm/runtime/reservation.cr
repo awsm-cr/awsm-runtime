@@ -39,6 +39,34 @@ module Awsm::Runtime
       unmap(base, size)
     end
 
+    # Bytes of memories that were made accessible, and those of them since the last
+    # time that `account` collected garbage.
+    @@accessible = Atomic(UInt64).new(0_u64)
+    @@recent = Atomic(UInt64).new(0_u64)
+
+    # Bytes that may always be made accessible in between.
+    private LEAST = 128_u64 << 20
+
+    # Notes that *size* more bytes are about to be accessible. The collector cannot
+    # know how large the memories are that it could free, so this makes it look
+    # whenever there was half as much again.
+    def self.account(size : UInt64) : Nil
+      total = @@accessible.add(size) + size
+      return if @@recent.add(size) + size < Math.max(LEAST, Math.max(total // 3, GC.stats.heap_size // 4))
+      @@recent.set(0_u64)
+      GC.collect
+    end
+
+    # Bytes of all memories that are accessible. Only for tests.
+    def self.accessible : UInt64
+      @@accessible.get
+    end
+
+    # Undoes `account` when a memory is freed.
+    def self.discount(size : UInt64) : Nil
+      @@accessible.sub(size)
+    end
+
     private FLAGS = Asm::LibMap::MAP_PRIVATE | Asm::LibMap::MAP_ANON | Asm::LibMap::MAP_RESERVE
 
     # Replaces the pages with new ones, which are inaccessible, and zero after that.

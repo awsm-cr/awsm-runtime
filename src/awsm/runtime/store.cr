@@ -1,5 +1,6 @@
 require "sync/rw_lock"
 require "./type_info"
+require "./native_stack"
 require "./object_memory"
 require "./space"
 require "./exclusion"
@@ -88,7 +89,7 @@ module Awsm::Runtime
 
     # *space* and *compile_work* also count what siblings use.
     protected def initialize(@memory_budget : MemoryBudget?, @space : Space, @compile_work : WorkLimit)
-      @object_memory = ObjectMemory.new(@infos, claim?)
+      @object_memory = ObjectMemory.new(@infos, @interruption, claim?)
       # Generated code loads the bounds of the first memory of whatever
       # instance it enters, so there must be one.
       @host_instance = Pointer(Abi::Instance).malloc(1)

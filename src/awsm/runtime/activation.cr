@@ -170,8 +170,7 @@ module Awsm::Runtime
     # `JIT::Lowering::MIN_FRAME`, a call never uses more than three times as
     # much of the native stack.
     private def usable_stack : UInt64
-      marker = 0
-      available = pointerof(marker).address &- Fiber.current.@stack.pointer.address
+      available = NativeStack.left
       raise Traps.stack_overflow if available < RESERVED * 2
       (available - RESERVED) // 3
     end

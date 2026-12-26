@@ -91,7 +91,10 @@ module Awsm::Runtime
       old = byte_size
       return true if size == old
       # Growing by more may have failed before.
-      @used = Math.max(@used, size)
+      if size > @used
+        Reservation.account(size - @used)
+        @used = size
+      end
       access = Asm::LibMap::PROT_READ | Asm::LibMap::PROT_WRITE
       added = (@cell.value.base + old).as(Void*)
       if Asm::LibMap.mprotect(added, size - old, access) != 0
@@ -181,7 +184,10 @@ module Awsm::Runtime
 
     # :nodoc:
     def finalize
-      Reservation.give(@cell.value.base, @reserved, @used) if @reserved > 0
+      if @reserved > 0
+        Reservation.give(@cell.value.base, @reserved, @used)
+        Reservation.discount(@used)
+      end
       @reserved = 0_u64
     end
   end

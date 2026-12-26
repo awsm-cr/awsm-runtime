@@ -69,7 +69,7 @@ module Awsm::Runtime
 
     COMPILE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
-      code = instance.code.compiled?(index.to_i32) || instance.store.compile(instance.limits) { instance.code.compile(index.to_i32) }
+      code = instance.code.compiled?(index.to_i32) || compile(instance) { instance.code.compile(index.to_i32) }
       set_code(instance.function_pointer(index.to_u32), code)
 rescue error
   context.value.owner.as(Activation).fail(error)
@@ -78,15 +78,42 @@ rescue error
 
     OPTIMIZE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
-      function = instance.function_pointer(index.to_u32)
-      # Whatever happens, this need not be tried again soon.
-      function.value.countdown = Int32::MAX
-      begin
-        set_code(function, instance.store.compile(instance.limits) { instance.code.optimize(index.to_i32) })
-      rescue
-        # The baseline code keeps working.
+      optimized(instance.function_pointer(index.to_u32)) do
+        compile(instance) { instance.code.optimize(index.to_i32) }
       end
       nil
+    end
+
+    ENTER_LOOP = ->(context : Abi::Context*, raw : Abi::Instance*, place : UInt64) do
+      instance = raw.value.owner.as(ModuleInstance)
+      index = low(place)
+      function = instance.function_pointer(index)
+      entry = Pointer(Void).null
+      optimized(function) do
+        compile(instance) do
+          entry = instance.code.enter_loop(index.to_i32, high(place)) || entry
+          instance.code.optimize(index.to_i32)
+        end
+      end
+      # Without a place to go on, there is no use in asking again soon.
+      function.value.countdown = Int32::MAX if entry.null?
+      entry
+    end
+
+    # Runs a block that compiles a function, wherever there is enough stack.
+    private def self.compile(instance : ModuleInstance, &block : -> T) : T forall T
+      NativeStack.with(NativeStack::COMPILER) { instance.store.compile(instance.limits) { block.call } }
+    end
+
+    # Yields to get the optimized code of *function*.
+    private def self.optimized(function : Abi::Function*, & : -> Void*) : Nil
+      # If this fails, it need not be tried again soon.
+      function.value.countdown = Int32::MAX
+      set_code(function, yield)
+      # Loops that already run have baseline code still.
+      function.value.countdown = JIT::ModuleCode.optimize_after
+    rescue
+      # The baseline code keeps working.
     end
 
     UNWIND = ->(context : Abi::Context*, code : UInt64, position : UInt64, pc : UInt64, frame : UInt64*) do
@@ -351,6 +378,7 @@ rescue error
       {% end %}
       JIT::Stub.each { |stub| table[stub.table_index] = JIT::Stubs.address(stub) unless stub.fault? }
       table[JIT::Helper::Fault.value] = FAULT.pointer
+      table[JIT::Helper::EnterLoop.value] = ENTER_LOOP.pointer
       table
     end
   end

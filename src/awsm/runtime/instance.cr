@@ -180,7 +180,7 @@ module Awsm::Runtime
         cell.value.code = @code.entry(index)
         cell.value.instance = @raw
         cell.value.index = index.to_u32
-        cell.value.countdown = JIT::ModuleCode::OPTIMIZE_AFTER
+        cell.value.countdown = JIT::ModuleCode.optimize_after
       end
       mod.memories.each { |type| add(Memory.new(type.limits, @limits.max_memory_pages, claim, type.shared?)) }
       mod.tags.each do |tag|
