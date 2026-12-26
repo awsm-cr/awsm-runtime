@@ -63,7 +63,8 @@ describe "What guests cost the host" do
   end
 
   it "can interrupt guests that wait for memory" do
-    instance = instantiate(ALLOCATE, R::ExecutionLimits.new(max_object_memory: 1_u64 << 20))
+    # Enough for some arrays that the collector takes for reachable.
+    instance = instantiate(ALLOCATE, R::ExecutionLimits.new(max_object_memory: 8_u64 << 20))
     done = Channel(::Exception?).new
     spawn do
       instance.call("f", [V.i32(0)])
