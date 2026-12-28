@@ -12,6 +12,11 @@ module Awsm::Runtime
       @remaining = Atomic(Int64).new(Math.min(limit, Int64::MAX.to_u64).to_i64)
     end
 
+    # Counts anew, for the next call.
+    def refill(limit : UInt64) : Nil
+      @remaining.set(Math.min(limit, Int64::MAX.to_u64).to_i64)
+    end
+
     # Work left until the call has to stop. Negative if it should have.
     def remaining : Int64
       @remaining.get
