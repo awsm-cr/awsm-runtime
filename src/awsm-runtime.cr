@@ -16,6 +16,7 @@ require "./awsm/runtime/compiled_module"
 require "./awsm/runtime/bulk"
 require "./awsm/runtime/objects"
 require "./awsm/runtime/activation"
+require "./awsm/runtime/prepared_call"
 require "./awsm/runtime/helpers"
 require "./awsm/runtime/instance"
 

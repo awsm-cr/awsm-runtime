@@ -105,6 +105,39 @@ module Awsm::Runtime
       end
     end
 
+    # :nodoc:
+    # Yields the stack for a call of *function*, where it begins and what the call
+    # may use of it. For `PreparedCall`.
+    def self.enter(function : Function, & : ValueStack, UInt64*, UInt32 ->) : Nil
+      unless function.shared?
+        return function.store.synchronize { on_stack(function) { |stack, base, size| yield stack, base, size } }
+      end
+      on_stack(function) { |stack, base, size| yield stack, base, size }
+    end
+
+    private def self.on_stack(function : Function, & : ValueStack, UInt64*, UInt32 ->) : Nil
+      raise Interrupted.new if function.store.interrupted?
+      needed = minimum_stack(function.type)
+      size = Math.max(function.limits.max_stack_size, needed)
+      ValueStack.use(size, needed) { |stack, base| yield stack, base, size }
+    end
+
+    # :nodoc:
+    # Calls *function* with the arguments at *base*, in *activation* if there is one
+    # to use again. Returns the activation, which is free then.
+    def self.perform(activation : Activation?, function : Function, stack : ValueStack, base : UInt64*, size : UInt32) : Activation
+      limits = function.limits
+      metered(limits) do |meter|
+        if activation
+          activation.prepare(stack, base, size, meter)
+        else
+          activation = new(stack, base, size, limits, meter, function.store)
+        end
+        activation.run(function.pointer)
+      end
+      activation.not_nil!
+    end
+
     # Yields the meter of the call this one is nested in, or a new one.
     private def self.metered(limits : ExecutionLimits, &) : Nil
       fiber = Fiber.current
@@ -142,6 +175,12 @@ module Awsm::Runtime
       @context = Pointer(Abi::Context).malloc(1)
       @context.value.table = Helpers.table
       @context.value.owner = Pointer(Void).new(object_id)
+      @maximum = 0_u64
+      prepare(@stack, @base, size, @meter)
+    end
+
+    # Makes this ready for a call. An earlier one must have returned normally.
+    protected def prepare(@stack : ValueStack, @base : UInt64*, size : UInt32, @meter : Meter?) : Nil
       @maximum = @base.address + Math.min(usable_stack, size.to_u64)
       @context.value.stack_limit = Math.min(@stack.limit, @maximum)
       @context.value.thread_locals = @store.try(&.thread_locals?).try(&.find(Fiber.current)) || ThreadLocals::NONE

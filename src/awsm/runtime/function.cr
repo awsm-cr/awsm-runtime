@@ -36,6 +36,8 @@ module Awsm::Runtime
     getter types : Types::ResolvedTypes
     # :nodoc:
     getter store : Store
+    # :nodoc:
+    getter limits : ExecutionLimits
 
     # Creates a function of the host for the instances of *store*. Raises
     # `Error::ValidationError` if it is *shared* but has parameters or results
