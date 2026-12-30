@@ -4,6 +4,13 @@ module Awsm::Runtime
   # Conversion between `Value`s and the 8-byte slots of generated code, and the
   # checks that keep values from the host well typed.
   module Slots
+    # Raises `Error::TypeMismatch` unless all parameters and results are numbers.
+    def self.check_numbers(type : Types::FuncType) : Nil
+      {type.params, type.results}.each do |types|
+        types.each { |value_type| raise Error::TypeMismatch.new("a number", value_type.to_s) if value_type.ref_type }
+      end
+    end
+
     # Reads a value of static type *type*.
     def self.read(slot : UInt64*, type : Types::ValueType, types : Types::ResolvedTypes?) : Value
       kind = null_kind(type, types)

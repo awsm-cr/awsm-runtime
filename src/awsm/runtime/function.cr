@@ -51,14 +51,30 @@ module Awsm::Runtime
     # registry of *store* has resolved.
     def self.new(store : Store, types : Types::ResolvedTypes, index : Int32, &callback : Caller, Array(Value) -> Array(Value)) : Function
       type = types.section.func_type(index.to_u32)
-      host = HostFunction.new(type, types[index], types, store, callback)
+      define(store, types, index, HostFunction.new(type, types[index], types, store, callback))
+    end
+
+    # :nodoc:
+    # Creates a function of the host that allocates no memory when it is called, the
+    # counterpart of `PreparedCall`. The block gets the slots with the arguments, and
+    # leaves the results there. Both are raw bits, which are not checked. Of an `i32`
+    # or `f32`, only the lower half of the slot counts.
+    #
+    # Raises `Error::TypeMismatch` if a parameter or result is a reference.
+    def self.prepared(store : Store, type : Types::FuncType, &block : UInt64* ->) : Function
+      Slots.check_numbers(type)
+      types = store.registry.resolve(Types::TypeSection.new << Types::SubType.new(type))
+      define(store, types, 0, HostFunction.new(type, types[0], types, store, block))
+    end
+
+    private def self.define(store : Store, types : Types::ResolvedTypes, index : Int32, host : HostFunction) : Function
       pointer = Pointer(Abi::Function).malloc(1)
       pointer.value.type = store.infos[types[index]]
       pointer.value.code = JIT::Stubs.address(JIT::Stub::HostEntry)
       pointer.value.instance = store.host_instance
       pointer.value.host = host.as(Void*)
       Cells.publish
-      new(store, pointer, type, types[index], types, ExecutionLimits.default)
+      new(store, pointer, host.type, types[index], types, ExecutionLimits.default)
     end
 
     # Whether several threads can run the function at the same time.
@@ -98,7 +114,8 @@ module Awsm::Runtime
     # Slots that a call needs.
     getter frame_size : Int32
 
-    def initialize(@type, @canonical : Types::CanonicalType, @types, @store, @callback : Caller, Array(Value) -> Array(Value))
+    # *callback* works on values, or on the slots themselves.
+    def initialize(@type, @canonical : Types::CanonicalType, @types, @store, @callback : (Caller, Array(Value) -> Array(Value)) | (UInt64* ->))
       @frame_size = Math.max(JIT::Layout.size(@type.params), JIT::Layout.size(@type.results))
     end
 
@@ -109,7 +126,9 @@ module Awsm::Runtime
 
     # Calls the host with arguments from *slots* and writes the results there.
     def call(caller : Caller, slots : UInt64*) : Nil
-      results = @callback.call(caller, Slots.read_all(slots, @type.params, @types))
+      callback = @callback
+      return callback.call(slots) if callback.is_a?(UInt64* ->)
+      results = callback.call(caller, Slots.read_all(slots, @type.params, @types))
       Slots.write_all(slots, results, @type.results, @types, @store.infos)
     rescue error : WasmException
       raise error if error.tag.shared? || !shared?

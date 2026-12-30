@@ -22,10 +22,7 @@ module Awsm::Runtime
 
     # Raises `Error::TypeMismatch` if a parameter or result is a reference.
     def initialize(@function : Function)
-      type = @function.type
-      {type.params, type.results}.each do |types|
-        types.each { |value_type| raise Error::TypeMismatch.new("a number", value_type.to_s) if value_type.ref_type }
-      end
+      Slots.check_numbers(@function.type)
     end
 
     # Yields the slots for the arguments, calls the function and returns the first

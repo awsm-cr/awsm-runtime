@@ -62,3 +62,47 @@ describe R::PreparedCall do
     expect_raises(Awsm::Error::TypeMismatch) { prepare(instance, "f") }
   end
 end
+
+describe R::Function do
+  describe ".prepared" do
+    source = <<-WAT
+      (module
+        (import "h" "f" (func $f (param i32 i64 v128 f32) (result f64)))
+        (func (export "f") (param i32) (result f64)
+          (call $f (local.get 0) (i64.const -2) (v128.const i64x2 3 4) (f32.const 0.5))))
+      WAT
+    type = Awsm::Types::FuncType.new(
+      [Awsm::Types::ValueType::I32, Awsm::Types::ValueType::I64, Awsm::Types::ValueType::V128, Awsm::Types::ValueType::F32],
+      [Awsm::Types::ValueType::F64])
+
+    it "passes bits, without allocating memory" do
+      store = R::Store.new
+      linker = R::Linker.new
+      linker.define("h", "f", R::Function.prepared(store, type) do |slots|
+        sum = slots[0].to_u32!.to_i32! + slots[1].to_i64! + slots[2] + slots[3] + slots[4].to_u32!.unsafe_as(Float32)
+        slots[0] = sum.to_f64.unsafe_as(UInt64)
+      end)
+      call = prepare(instantiate(source, linker: linker, store: store), "f")
+      sum = 0.0
+      allocated = Array.new(5) do
+        before = GC.stats.total_bytes
+        1000.times { sum = call.call { |slots| slots[0] = 10_u64 }.unsafe_as(Float64) }
+        GC.stats.total_bytes - before
+      end
+      sum.should eq 15.5
+      allocated.min.should be < 1000
+    end
+
+    it "passes on what the block raises" do
+      store = R::Store.new
+      linker = R::Linker.new
+      linker.define("h", "f", R::Function.prepared(store, type) { raise "no" })
+      expect_raises(Exception, "no") { prepare(instantiate(source, linker: linker, store: store), "f").call { } }
+    end
+
+    it "refuses references" do
+      references = Awsm::Types::FuncType.new([Awsm::Types::ValueType::FuncRef], [] of Awsm::Types::ValueType)
+      expect_raises(Awsm::Error::TypeMismatch) { R::Function.prepared(R::Store.new, references) { } }
+    end
+  end
+end
