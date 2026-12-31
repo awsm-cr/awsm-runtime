@@ -1,5 +1,5 @@
 name: awsm-runtime
-version: 0.1.2
+version: 0.1.3
 
 authors:
   - Stephen Belanger <admin@stephenbelanger.com>
@@ -12,7 +12,7 @@ dependencies:
     version: ~> 0.1.0
   awsm-jit:
     github: awsm-cr/awsm-jit
-    version: ~> 0.1.0
+    version: ~> 0.1.1
   awsm-asm:
     github: awsm-cr/awsm-asm
     version: ~> 0.1.0
