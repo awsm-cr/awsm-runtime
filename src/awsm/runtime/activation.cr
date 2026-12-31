@@ -23,14 +23,13 @@ module Awsm::Runtime
     end
 
     # What counts for calls on this fiber, if anything does yet.
-    def self.current? : Meter?
-      Fiber.current.awsm_meter
+    def self.current?(fiber : Fiber = Fiber.current) : Meter?
+      fiber.awsm_meter
     end
 
     # Yields while *meter* counts for calls on this fiber. Lets work continue on
     # other fibers without getting more of it.
-    def self.use(meter : Meter?, & : -> T) : T forall T
-      fiber = Fiber.current
+    def self.use(meter : Meter?, fiber : Fiber = Fiber.current, & : -> T) : T forall T
       previous = fiber.awsm_meter
       fiber.awsm_meter = meter
       begin
@@ -113,28 +112,28 @@ module Awsm::Runtime
     # :nodoc:
     # Yields the stack for a call of *function*, where it begins and what the call
     # may use of it. For `PreparedCall`.
-    def self.enter(function : Function, & : ValueStack, UInt64*, UInt32 ->) : Nil
+    def self.enter(function : Function, fiber : Fiber, & : ValueStack, UInt64*, UInt32 ->) : Nil
       unless function.shared?
-        return function.store.synchronize { on_stack(function) { |stack, base, size| yield stack, base, size } }
+        return function.store.synchronize(fiber) { on_stack(function, fiber) { |stack, base, size| yield stack, base, size } }
       end
-      on_stack(function) { |stack, base, size| yield stack, base, size }
+      on_stack(function, fiber) { |stack, base, size| yield stack, base, size }
     end
 
-    private def self.on_stack(function : Function, & : ValueStack, UInt64*, UInt32 ->) : Nil
+    private def self.on_stack(function : Function, fiber : Fiber, & : ValueStack, UInt64*, UInt32 ->) : Nil
       raise Interrupted.new if function.store.interrupted?
       needed = minimum_stack(function.type)
       size = Math.max(function.limits.max_stack_size, needed)
-      ValueStack.use(size, needed) { |stack, base| yield stack, base, size }
+      ValueStack.use(size, needed, fiber) { |stack, base| yield stack, base, size }
     end
 
     # :nodoc:
     # Calls *function* with the arguments at *base*, in *activation* if there is one
     # to use again. Returns the activation, which is free then.
-    def self.perform(activation : Activation?, function : Function, stack : ValueStack, base : UInt64*, size : UInt32) : Activation
+    def self.perform(activation : Activation?, function : Function, stack : ValueStack, base : UInt64*, size : UInt32, fiber : Fiber) : Activation
       limits = function.limits
-      metered(limits) do |meter|
+      metered(limits, fiber) do |meter|
         if activation
-          activation.prepare(stack, base, size, meter)
+          activation.prepare(stack, base, size, meter, fiber)
         else
           activation = new(stack, base, size, limits, meter, function.store)
         end
@@ -144,8 +143,7 @@ module Awsm::Runtime
     end
 
     # Yields the meter of the call this one is nested in, or a new one.
-    private def self.metered(limits : ExecutionLimits, &) : Nil
-      fiber = Fiber.current
+    private def self.metered(limits : ExecutionLimits, fiber : Fiber = Fiber.current, &) : Nil
       if meter = fiber.awsm_meter
         yield meter
       elsif limit = limits.max_instructions
@@ -185,10 +183,10 @@ module Awsm::Runtime
     end
 
     # Makes this ready for a call. An earlier one must have returned normally.
-    protected def prepare(@stack : ValueStack, @base : UInt64*, size : UInt32, @meter : Meter?) : Nil
-      @maximum = @base.address + Math.min(usable_stack, size.to_u64)
+    protected def prepare(@stack : ValueStack, @base : UInt64*, size : UInt32, @meter : Meter?, fiber : Fiber = Fiber.current) : Nil
+      @maximum = @base.address + Math.min(usable_stack(fiber), size.to_u64)
       @context.value.stack_limit = Math.min(@stack.limit, @maximum)
-      @context.value.thread_locals = @store.try(&.thread_locals?).try(&.find(Fiber.current)) || ThreadLocals::NONE
+      @context.value.thread_locals = @store.try(&.thread_locals?).try(&.find(fiber)) || ThreadLocals::NONE
     end
 
     protected def run(function : Abi::Function*) : Nil
@@ -213,8 +211,8 @@ module Awsm::Runtime
     # Bytes of value stack that cannot exhaust the native stack. Because of
     # `JIT::Lowering::MIN_FRAME`, a call never uses more than three times as
     # much of the native stack.
-    private def usable_stack : UInt64
-      available = NativeStack.left
+    private def usable_stack(fiber : Fiber) : UInt64
+      available = NativeStack.left(fiber)
       raise Traps.stack_overflow if available < RESERVED * 2
       (available - RESERVED) // 3
     end

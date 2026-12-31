@@ -15,6 +15,19 @@ describe R::ModuleInstance do
     expect_raises(Awsm::Error::ValidationError) { R::ModuleInstance.new(R::Store.new, mod) }
   end
 
+  it "runs code that was compiled in advance" do
+    {nil, 1_000_u64}.each do |instructions|
+      compiled = R::CompiledModule.new(Awsm::Text::Parser.parse(%[(module (func (export "f") (param i32) (result i32) (i32.add (local.get 0) (i32.const 1))))]))
+      compiled.precompile(metered: !instructions.nil?)
+      code = compiled.code(metered: !instructions.nil?)
+      optimized = code.compiled?(0)
+      optimized.should_not be_nil
+      instance = R::ModuleInstance.new(R::Store.new, compiled, limits: R::ExecutionLimits.new(max_instructions: instructions))
+      instance.call("f", [V.i32(3)]).should eq [V.i32(4)]
+      code.optimize(0).should eq optimized
+    end
+  end
+
   it "assigns the result of an operation to one of its operands" do
     TIERS.each do |tier|
       instance = instantiate(<<-WAT, tier: tier)

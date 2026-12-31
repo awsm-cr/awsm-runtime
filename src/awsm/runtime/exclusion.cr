@@ -17,8 +17,7 @@ module Awsm::Runtime
     @outer : Store?
 
     # Runs the block while no other fiber runs in this.
-    def synchronize(& : -> T) : T forall T
-      fiber = Fiber.current
+    def synchronize(fiber : Fiber = Fiber.current, & : -> T) : T forall T
       return yield if held_by?(fiber)
       take(fiber)
       begin

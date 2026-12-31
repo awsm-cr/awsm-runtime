@@ -37,8 +37,9 @@ module Awsm::Runtime
     # saving time and memory, this keeps recursion through the host from making
     # thousands of stacks: the collector avoids addresses that anything seems to
     # refer to, and could not find room for large objects between them.
-    def self.use(size : UInt32, needed : UInt32, & : ValueStack, UInt64* -> T) : T forall T
-      fiber = Fiber.current
+    #
+    # *fiber* must be the current one.
+    def self.use(size : UInt32, needed : UInt32, fiber : Fiber = Fiber.current, & : ValueStack, UInt64* -> T) : T forall T
       rest = fiber.awsm_stack
       # Whatever runs until the next host function must not use the rest too.
       fiber.awsm_stack = nil
@@ -55,6 +56,21 @@ module Awsm::Runtime
         end
       ensure
         fiber.awsm_stack = rest
+      end
+    end
+
+    # Lets all calls that the block makes one after the other share a stack, unless they
+    # do already. Taking one for each means waiting for other threads that do the same.
+    def self.hold(size : UInt32, fiber : Fiber = Fiber.current, & : -> T) : T forall T
+      rest = fiber.awsm_stack
+      return yield if rest && size <= rest.stack.size
+      stack = acquire(size)
+      fiber.awsm_stack = Rest.new(stack, stack.base)
+      begin
+        yield
+      ensure
+        fiber.awsm_stack = rest
+        stack.release
       end
     end
 

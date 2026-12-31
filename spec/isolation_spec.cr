@@ -101,13 +101,18 @@ describe "Isolation" do
 
   it "refuses functions whose code would be far larger than they are" do
     params = "i64 " * 1000
-    instance = instantiate(<<-WAT)
+    compiled = R::CompiledModule.new(Awsm::Text::Parser.parse(<<-WAT))
       (module
+        (func (export "small"))
         (func $many (param #{params}) (result #{params}) (unreachable))
         (func (export "f")
           (call $many #{"(i64.const 0)" * 1000}) #{"(call $many)" * 2000}
           (unreachable)))
       WAT
+    # That is no reason not to compile the others.
+    compiled.precompile
+    instance = R::ModuleInstance.new(R::Store.new, compiled)
+    instance.call("small")
     expect_raises(Awsm::JIT::CompilationError, "too large") { instance.call("f") }
   end
 

@@ -43,6 +43,18 @@ module Awsm::Runtime
       end
     end
 
+    # Compiles all functions now, with all optimizations, unless the tier is `Baseline`.
+    # Only instances that are made afterwards are sure to use that from the start.
+    # *metered* is about those whose limits have `max_instructions`.
+    #
+    # ```
+    # compiled = Awsm::Runtime::CompiledModule.new(mod)
+    # compiled.precompile
+    # ```
+    def precompile(metered : Bool = false) : Nil
+      code(metered).compile_all
+    end
+
     # :nodoc:
     # Machine code of a constant expression of the module.
     def expression(body : AST::Expression, type : Types::ValueType) : Void*

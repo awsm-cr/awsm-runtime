@@ -8,10 +8,10 @@ module Awsm::Runtime
     # decide how much is left when they first call a function.
     COMPILER = 5_u64 << 20
 
-    # Bytes that are left.
-    def self.left : UInt64
+    # Bytes that are left to *fiber*, which must be the current one.
+    def self.left(fiber : Fiber = Fiber.current) : UInt64
       marker = 0
-      pointerof(marker).address &- Fiber.current.@stack.pointer.address
+      pointerof(marker).address &- fiber.@stack.pointer.address
     end
 
     # Runs the block with at least *size* bytes, on another fiber if there are fewer

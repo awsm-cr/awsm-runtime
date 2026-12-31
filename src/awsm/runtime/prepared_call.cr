@@ -30,13 +30,16 @@ module Awsm::Runtime
     #
     # Of an `i32` or `f32`, only the lower half of the slot counts. Raises what
     # `Function#call` does.
-    def call(& : UInt64* ->) : UInt64
+    #
+    # *fiber* must be the current one. Whoever knows it anyway can save a few
+    # nanoseconds.
+    def call(fiber : Fiber = Fiber.current, & : UInt64* ->) : UInt64
       result = 0_u64
-      Activation.enter(@function) do |stack, base, size|
+      Activation.enter(@function, fiber) do |stack, base, size|
         yield base
         activation = @activation
         @activation = nil
-        activation = Activation.perform(activation, @function, stack, base, size)
+        activation = Activation.perform(activation, @function, stack, base, size, fiber)
         @activation = activation
         result = base[0] unless @function.type.results.size == 0
       end
