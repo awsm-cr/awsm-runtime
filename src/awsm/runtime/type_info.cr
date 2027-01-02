@@ -1,4 +1,6 @@
 module Awsm::Runtime
+  # :nodoc:
+  # Shorthand for the JIT runtime ABI structs.
   alias Abi = JIT::Abi
 
   # :nodoc:
@@ -16,6 +18,8 @@ module Awsm::Runtime
     # Type of all managed wait queues, which are always shared.
     getter wait_queue : Abi::TypeInfo* = TypeInfos.allocate(JIT::ObjectKind::WaitQueue, UInt64::MAX, [] of Abi::TypeInfo*, true)
 
+    # Returns the `Abi::TypeInfo` pointer for canonical *type*, allocating and
+    # caching it along with its supertypes on first access.
     def [](type : Types::CanonicalType) : Abi::TypeInfo*
       known = @lock.read { @infos[type.id]? }
       return known if known && !known.null?
@@ -57,10 +61,12 @@ module Awsm::Runtime
       shared_flag(info).value != 0
     end
 
+    # Returns a pointer to the trailing sharedness flag word stored after *info*'s ancestor table.
     private def self.shared_flag(info : Abi::TypeInfo*) : UInt64*
       (info + 1).as(UInt64*) + Math.max(info.value.depth + 1, JIT::MIN_ANCESTORS)
     end
 
+    # Allocates and initializes an `Abi::TypeInfo` record with its ancestor table and shared flag.
     protected def self.allocate(kind, id, supertypes, shared) : Abi::TypeInfo*
       info = GC.malloc(sizeof(Abi::TypeInfo) + (Math.max(supertypes.size + 1, JIT::MIN_ANCESTORS) + 1) * 8).as(Abi::TypeInfo*)
       info.value.kind = kind.value

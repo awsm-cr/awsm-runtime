@@ -23,10 +23,13 @@ module Awsm::Runtime
     include Exclusion
 
     # :nodoc:
+    # Canonical type registry shared by instances in this store.
     getter registry = Types::TypeRegistry.new
     # :nodoc:
+    # Runtime ABI type descriptors for this store.
     getter infos = TypeInfos.new
     # :nodoc:
+    # Tracker for garbage-collected object allocations in this store.
     getter object_memory : ObjectMemory
     # :nodoc:
     # Instance that host functions belong to.
@@ -45,6 +48,7 @@ module Awsm::Runtime
     getter space : Space
 
     # :nodoc:
+    # Optional cross-store memory budget shared with this store.
     getter memory_budget : MemoryBudget?
 
     @thread_locals = Atomic(ThreadLocals?).new(nil)
@@ -57,6 +61,7 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Returns the thread-local global table for this store, creating it on first access.
     def thread_locals : ThreadLocals
       if known = thread_locals?
         return known
@@ -155,6 +160,7 @@ module Awsm::Runtime
       function_at(reference)
     end
 
+    # Wraps the `Abi::Function` pointed to by *reference* as a `Function`.
     private def function_at(reference : Value) : Function
       pointer = Pointer(Abi::Function).new(reference.low_bits)
       if pointer.value.host.null?

@@ -8,6 +8,7 @@ module Awsm::Runtime
   # may do as much as one `Activation::SLICE` before it notices that others have
   # used up everything.
   class Meter
+    # Creates a meter initialized with *limit* instruction units (clamped to `Int64::MAX`).
     def initialize(limit : UInt64)
       @remaining = Atomic(Int64).new(Math.min(limit, Int64::MAX.to_u64).to_i64)
     end
@@ -51,6 +52,7 @@ module Awsm::Runtime
       Math.min(remaining, Activation::SLICE)
     end
 
+    # Atomically deducts *amount* units from the remaining budget, saturating against underflow.
     def consume(amount : Int64) : Nil
       left = remaining
       loop do
@@ -59,6 +61,7 @@ module Awsm::Runtime
       end
     end
 
+    # Returns true once the instruction budget has been exhausted.
     def empty? : Bool
       remaining < 0
     end
@@ -83,20 +86,24 @@ module Awsm::Runtime
     # Native stack left for helpers and host functions.
     private RESERVED = 512_u64 * 1024
 
+    # Pointer to the JIT ABI execution context passed into generated code.
     getter context : Abi::Context*
     # Why generated code was abandoned.
     property error : ::Exception?
+    # WebAssembly stack frames collected while unwinding a trap.
     property frames = [] of StackFrame
     @granted = 0_i64
     # Highest address a value frame may ever reach.
     @maximum : UInt64
 
+    # Invokes *function* with *args* under *limits*, synchronizing on the store unless shared.
     def self.call(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
       # Shared functions only use what any number of threads can use at once.
       return run(function, args, limits) if function.shared?
       function.store.synchronize { run(function, args, limits) }
     end
 
+    # Marshals *args* onto a `ValueStack`, runs *function*, and decodes its results.
     private def self.run(function : Function, args : Array(Value), limits : ExecutionLimits) : Array(Value)
       raise Interrupted.new if function.store.interrupted?
       type = function.type
@@ -119,6 +126,7 @@ module Awsm::Runtime
       on_stack(function, fiber) { |stack, base, size| yield stack, base, size }
     end
 
+    # Checks for store interruption and acquires a `ValueStack` for calling *function*.
     private def self.on_stack(function : Function, fiber : Fiber, & : ValueStack, UInt64*, UInt32 ->) : Nil
       raise Interrupted.new if function.store.interrupted?
       needed = minimum_stack(function.type)
@@ -158,6 +166,7 @@ module Awsm::Runtime
       end
     end
 
+    # Returns the minimum stack bytes required to hold the arguments or results of *type*.
     private def self.minimum_stack(type : Types::FuncType) : UInt32
       (Math.max(JIT::Layout.size(type.params), JIT::Layout.size(type.results)) * 8).to_u32
     end
@@ -174,6 +183,7 @@ module Awsm::Runtime
       end
     end
 
+    # Allocates an `Abi::Context` and prepares this activation for its first call.
     protected def initialize(@stack : ValueStack, @base : UInt64*, size : UInt32, @limits : ExecutionLimits, @meter : Meter?, @store : Store?)
       @context = Pointer(Abi::Context).malloc(1)
       @context.value.table = Helpers.table
@@ -189,10 +199,12 @@ module Awsm::Runtime
       @context.value.thread_locals = @store.try(&.thread_locals?).try(&.find(fiber)) || ThreadLocals::NONE
     end
 
+    # Enters JIT code for *function* using its entry point and instance pointer.
     protected def run(function : Abi::Function*) : Nil
       run(function.value.code, function.value.instance, function)
     end
 
+    # Invokes the JIT entry stub for *code* in *instance*, settling gas and raising on abnormal exit.
     protected def run(code : Void*, instance : Abi::Instance*, function : Abi::Function*) : Nil
       grant
       enter = JIT::Stubs::Enter.new(JIT::Stubs.address(JIT::Stub::Enter), Pointer(Void).null)
@@ -201,6 +213,7 @@ module Awsm::Runtime
       raise_error if status != 0
     end
 
+    # Reconstructs and raises the pending Crystal exception or uncaught `WasmException`, attaching trap frames.
     private def raise_error : NoReturn
       exception = @context.value.exception
       error = @error || Exceptions.error(exception.as(Abi::ExceptionObject*))
@@ -241,6 +254,7 @@ module Awsm::Runtime
       @granted = @context.value.quantum
     end
 
+    # Grants the next instruction quantum from `@meter` (or `SLICE` when unmetered) to `@context`.
     def grant : Nil
       @granted = @meter.try(&.grant) || SLICE
       @context.value.quantum = @granted

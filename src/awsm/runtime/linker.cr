@@ -2,12 +2,14 @@ module Awsm::Runtime
   # :nodoc:
   # Conversions between values and Crystal's own types.
   module HostTypes
+    # Maps each element type of tuple class *tuple* to its WebAssembly `Types::ValueType`.
     def self.of(tuple : T.class) : Array(Types::ValueType) forall T
       {% begin %}
         [{% for type in T.type_vars %} value_type({{type}}), {% end %}] of Types::ValueType
       {% end %}
     end
 
+    # Maps a Crystal return type *type* (`Nil`, `Tuple`, or scalar) to WebAssembly result types.
     def self.results(type : T.class) : Array(Types::ValueType) forall T
       {% if T <= Tuple %}
         of(type)
@@ -18,6 +20,7 @@ module Awsm::Runtime
       {% end %}
     end
 
+    # Converts a supported Crystal scalar type to its WebAssembly `Types::ValueType`.
     private def self.value_type(type : T.class) : Types::ValueType forall T
       {% if T == Int32 || T == UInt32 %}
         Types::ValueType::I32
@@ -32,6 +35,7 @@ module Awsm::Runtime
       {% else %} {% raise "A host function cannot use #{T}. Use Int32, UInt32, Int64, UInt64, Float32, Float64 or V128" %} {% end %}
     end
 
+    # Extracts a Crystal value of type *type* from a WebAssembly *value*.
     def self.unwrap(value : Value, type : T.class) : T forall T
       {% if T == Int32 %}
         value.as_i32
@@ -48,6 +52,7 @@ module Awsm::Runtime
       {% else %} value.as_v128 {% end %}
     end
 
+    # Converts a Crystal return value (`Nil`, `Tuple`, or scalar) into an array of WebAssembly `Value`s.
     def self.wrap(result) : Array(Value)
       case result
       when Nil   then [] of Value
@@ -56,6 +61,7 @@ module Awsm::Runtime
       end
     end
 
+    # Wraps a single Crystal scalar into a WebAssembly `Value`.
     private def self.value_of(value) : Value
       case value
       when Int32   then Value.i32(value)
@@ -150,6 +156,7 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Returns true if a definition exists for *import*.
     def defined?(import : AST::Import) : Bool
       @definitions.has_key?({import.module_name, import.name})
     end
@@ -173,6 +180,7 @@ module Awsm::Runtime
       value
     end
 
+    # Checks whether *value* satisfies the import descriptor *type* under *types*.
     private def matches?(value : Extern, type : AST::Import::Descriptor, types : Types::ResolvedTypes) : Bool
       case type
       in AST::Import::FunctionImport
@@ -188,6 +196,7 @@ module Awsm::Runtime
       end
     end
 
+    # Raises `Error::ImportError` for *import* with *reason*.
     private def fail(import : AST::Import, reason : String) : NoReturn
       raise Error::ImportError.new(import.module_name, import.name, reason)
     end

@@ -25,6 +25,8 @@ module Awsm::Runtime
     # Whether a store was given up since then.
     @retired = Atomic(Bool).new(false)
 
+    # Creates a budget allowing up to *maximum* bytes in use across all stores
+    # that share it.
     def initialize(@maximum : UInt64)
     end
 
@@ -43,6 +45,7 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Returns *size* previously reserved bytes back to the budget.
     def release(size : UInt64) : Nil
       @used.sub(size)
     end
@@ -61,6 +64,7 @@ module Awsm::Runtime
       true
     end
 
+    # Atomically adds *size* to `@used` if it fits within `@maximum`.
     private def take(size : UInt64) : Bool
       used = @used.get
       loop do

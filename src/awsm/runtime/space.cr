@@ -11,6 +11,7 @@ module Awsm::Runtime
     def initialize(@budget : MemoryBudget? = nil)
     end
 
+    # Reserves *size* bytes against *limit* and any attached `MemoryBudget`.
     protected def reserve(size : UInt64, limit : UInt64) : Bool
       return false unless take(size, limit)
       return true if (budget = @budget).nil? || budget.reserve(size)
@@ -18,6 +19,7 @@ module Awsm::Runtime
       false
     end
 
+    # Atomically adds *size* to `@used` if the result does not exceed *limit*.
     private def take(size : UInt64, limit : UInt64) : Bool
       used = @used.get
       loop do
@@ -27,11 +29,13 @@ module Awsm::Runtime
       end
     end
 
+    # Releases *size* bytes from this space and any attached `MemoryBudget`.
     protected def release(size : UInt64) : Nil
       @used.sub(size)
       @budget.try(&.release(size))
     end
 
+    # Returns true if adding *size* bytes would exceed *limit*.
     protected def exceeds?(size : UInt64, limit : UInt64) : Bool
       used = @used.get
       used > limit || size > limit - used
@@ -73,6 +77,7 @@ module Awsm::Runtime
         raise Error::RuntimeError.new("The memory budget of the store is used up")
       end
 
+      # Releases *size* bytes from this claim back to its space.
       def shrink(size : UInt64) : Nil
         return if @closed
         @size.sub(size)
@@ -87,6 +92,7 @@ module Awsm::Runtime
         @space.release(@size.swap(0_u64))
       end
 
+      # Releases any remaining bytes when the claim is garbage collected.
       def finalize
         @space.release(@size.get)
       end

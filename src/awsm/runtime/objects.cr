@@ -22,6 +22,7 @@ module Awsm::Runtime
       array
     end
 
+    # Reserves object memory and allocates a zero-initialized GC object with its type header set.
     private def self.allocate(instance, type, size, references) : Void*
       instance.store.object_memory.reserve(size, instance.limits.max_object_memory)
       # The type is kept alive by the store.
@@ -55,6 +56,7 @@ module Awsm::Runtime
   end
 
   # :nodoc:
+  # Allocation and conversion helpers for WebAssembly exception objects.
   module Exceptions
     # Allocates an exception with room for *slots* values, if *limit* allows it.
     def self.allocate(tag : Tag, slots : Int32, limit : UInt64) : Abi::ExceptionObject*

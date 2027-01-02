@@ -40,6 +40,8 @@ module Awsm::Runtime
     # on another thread, but by the program that uses them.
     getter max_compile_work : UInt64?
 
+    # Creates execution limits with the given resource bounds. *max_array_size*
+    # is clamped to `Objects::MAX_SIZE`.
     def initialize(@max_instructions : UInt64? = nil, @max_stack_size : UInt32 = 1024_u32 * 1024,
                    @max_memory_pages : UInt64 = 65536_u64, @max_table_elements : UInt64 = 10_000_000_u64,
                    max_array_size : UInt64 = Objects::MAX_SIZE, @max_object_memory : UInt64 = 4_u64 << 30,

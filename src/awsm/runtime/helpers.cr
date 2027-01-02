@@ -6,6 +6,7 @@ module Awsm::Runtime
   # Exceptions cannot pass through generated code, so everything here records
   # them in the `Activation` and returns a status instead.
   module Helpers
+    # Compile-time registry mapping `JIT::Helper` names to their generated proc constants.
     private HELPERS = {} of Nil => Nil
 
     # Defines a helper. The body sees the calling *instance*, the *slots* with
@@ -25,6 +26,7 @@ module Awsm::Runtime
       end
     end
 
+    # Runtime helper that invokes a host function from generated code.
     CALL_HOST = ->(context : Abi::Context*, function : Abi::Function*, slots : UInt64*) do
       activation = context.value.owner.as(Activation)
       begin
@@ -46,6 +48,7 @@ module Awsm::Runtime
       end
     end
 
+    # Runtime helper called when a function's instruction quantum expires to yield the fiber.
     YIELD = ->(context : Abi::Context*, instance : Abi::Instance*) do
       activation = context.value.owner.as(Activation)
       begin
@@ -57,6 +60,7 @@ module Awsm::Runtime
       end
     end
 
+    # Runtime helper that grows the value stack soft limit to accommodate *address*.
     GROW_STACK = ->(context : Abi::Context*, address : UInt64) do
       activation = context.value.owner.as(Activation)
       if activation.grow_stack(address)
@@ -67,6 +71,7 @@ module Awsm::Runtime
       end
     end
 
+    # Runtime helper that lazily compiles a WebAssembly function on its first call.
     COMPILE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
       code = instance.code.compiled?(index.to_i32) || compile(instance) { instance.code.compile(index.to_i32) }
@@ -76,6 +81,7 @@ rescue error
   Pointer(Void).null
     end
 
+    # Runtime helper that triggers tier-up optimization for a hot WebAssembly function.
     OPTIMIZE = ->(context : Abi::Context*, raw : Abi::Instance*, index : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
       function = instance.function_pointer(index.to_u32)
@@ -85,6 +91,7 @@ rescue error
       nil
     end
 
+    # Runtime helper that performs on-stack replacement into an optimized loop entry.
     ENTER_LOOP = ->(context : Abi::Context*, raw : Abi::Instance*, place : UInt64) do
       instance = raw.value.owner.as(ModuleInstance)
       index = low(place)
@@ -128,6 +135,7 @@ rescue error
       # The baseline code keeps working.
     end
 
+    # Runtime helper that records a trap if needed and unwinds frames looking for an exception handler.
     UNWIND = ->(context : Abi::Context*, code : UInt64, position : UInt64, pc : UInt64, frame : UInt64*) do
       activation = context.value.owner.as(Activation)
       trap = JIT::TrapCode.new(code.to_u32!)
@@ -143,15 +151,18 @@ rescue error
       position.to_u64
     end
 
+    # Atomically updates *function*'s entry pointer to *code* and returns *code*.
     private def self.set_code(function : Abi::Function*, code : Void*) : Void*
       JIT::FunctionReference.set_code(function, code)
       code
     end
 
+    # Extracts the lower 32 bits of a packed helper *immediate*.
     private def self.low(immediate : UInt64) : UInt32
       immediate.to_u32!
     end
 
+    # Extracts the upper 32 bits of a packed helper *immediate*.
     private def self.high(immediate : UInt64) : UInt32
       (immediate >> 32).to_u32!
     end

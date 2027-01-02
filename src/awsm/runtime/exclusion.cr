@@ -37,6 +37,7 @@ module Awsm::Runtime
       false
     end
 
+    # Outer store held by the fiber before acquiring this one, if any.
     getter outer
 
     # Takes this for *fiber*, which must not hold it.
@@ -61,6 +62,7 @@ module Awsm::Runtime
       @exclusion.unlock_write
     end
 
+    # Pushes this store onto *fiber*'s chain of held stores.
     protected def link(fiber : Fiber) : Nil
       @outer = fiber.awsm_store
       fiber.awsm_store = self
@@ -119,6 +121,7 @@ module Awsm::Runtime
       end
     end
 
+    # Underlying unchecked read-write lock guarding exclusive access to this store.
     protected getter exclusion
   end
 
@@ -158,6 +161,7 @@ module Awsm::Runtime
     # store. It then has to take care of that itself.
     abstract def shared? : Bool
 
+    # Executes the block synchronized under the owning store (unless shared) or the pre-ownership lock.
     private def owned(& : -> T) : T forall T
       if store = store?
         return yield if shared?

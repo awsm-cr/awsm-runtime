@@ -18,8 +18,10 @@ module Awsm::Runtime
   class Global
     include Owned
 
+    # Value type, mutability, sharedness, and thread-locality of the global.
     getter type : Types::GlobalType
     # :nodoc:
+    # Pointer to the JIT ABI global cell (or offset cell for thread-local globals).
     getter cell : Abi::Global*
     # :nodoc:
     # Meaning of type indices in `type`.
@@ -63,6 +65,7 @@ module Awsm::Runtime
     getter! place : ThreadLocals::Place
 
     # :nodoc:
+    # Creates a global backed by a GC-scanned `Abi::Global` cell and optional store ownership.
     def initialize(@type : Types::GlobalType, @types : Types::ResolvedTypes?, @infos : TypeInfos, store : Store?)
       if store
         @owner.set(store)
@@ -125,12 +128,14 @@ module Awsm::Runtime
       owned { read }
     end
 
+    # Reads and decodes the current global value without acquiring ownership locks.
     private def read : Value
       slots = StaticArray(UInt64, 2).new(0_u64)
       load(slots.to_unsafe)
       Slots.read(slots.to_unsafe, @type.value_type, @types)
     end
 
+    # Returns true if this global holds a WebAssembly reference type.
     private def references? : Bool
       !@type.value_type.ref_type.nil?
     end
@@ -141,6 +146,7 @@ module Awsm::Runtime
       write(value)
     end
 
+    # Validates and stores *value* into the global under ownership synchronization.
     protected def write(value : Value) : Value
       owned do
         Slots.check(value, @type.value_type, @types, @infos)
@@ -184,6 +190,7 @@ module Awsm::Runtime
     include Owned
 
     # :nodoc:
+    # Pointer to the JIT ABI table descriptor holding base pointer and element count.
     getter cell : Abi::Table*
     # :nodoc:
     # Meaning of type indices in `type`.
@@ -203,6 +210,8 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Allocates a table bounded by *type*, *max_elements*, and *claim*, reserving
+    # fixed capacity when shared.
     def initialize(@type : Types::TableType, @types : Types::ResolvedTypes?, @infos : TypeInfos, @max_elements : UInt64,
                    @claim : Space::Claim, store : Store?)
       store ? @owner.set(store) : (@unowned = Sync::RWLock.new)
@@ -242,6 +251,7 @@ module Awsm::Runtime
       Cells.load(size_pointer)
     end
 
+    # Returns a pointer to the size field inside `@cell` for atomic loads and stores.
     private def size_pointer : UInt64*
       (@cell.as(UInt8*) + offsetof(Abi::Table, @size)).as(UInt64*)
     end
@@ -251,6 +261,7 @@ module Awsm::Runtime
       owned { read(index.to_u64) }
     end
 
+    # Atomically reads and decodes the element at *index* without acquiring ownership locks.
     private def read(index : UInt64) : Value
       word = Cells.load(elements(index, 1_u64)[0].as(UInt64*))
       Slots.read(pointerof(word), @type.elem_type, @types)
@@ -284,11 +295,13 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Grows the table by *delta* elements initialized to raw pointer *word*, returning the old size or nil.
     def grow(delta : UInt64, word : Void*) : UInt64?
       lock = @growth
       lock ? lock.write { grow_exclusively(delta, word) } : grow_exclusively(delta, word)
     end
 
+    # Performs table growth while holding exclusive growth access.
     private def grow_exclusively(delta : UInt64, word : Void*) : UInt64?
       old = size
       return if delta > Math.min(@type.limits.max || UInt64::MAX, @max_elements) &- old || old > @max_elements
@@ -308,6 +321,7 @@ module Awsm::Runtime
       old
     end
 
+    # Validates *value* and fills *count* table slots starting at *index* under ownership synchronization.
     protected def fill(index : UInt64, value : Value, count : UInt64) : Nil
       owned do
         Slots.check(value, @type.elem_type, @types, @infos)
@@ -316,6 +330,7 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Fills *count* table slots starting at *index* with raw pointer *word*, using atomic writes if shared.
     def fill(index : UInt64, word : Void*, count : UInt64, size : UInt64 = self.size) : Nil
       target, count = elements(index, count, size)
       return Cells.fill(target.as(UInt8*), pointerof(word).as(UInt64*), count * sizeof(Void*), JIT::Storage::B64) if shared?
@@ -335,8 +350,10 @@ module Awsm::Runtime
     # Function type whose parameters are the values exceptions carry.
     getter type : Types::FuncType
     # :nodoc:
+    # Canonicalized tag type in the store's type registry.
     getter canonical : Types::CanonicalType
     # :nodoc:
+    # Resolved types for the tag's parameter signature.
     getter types : Types::ResolvedTypes
 
     # Creates a tag for the instances of *store*.
@@ -354,9 +371,11 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Store that owns this tag.
     getter store : Store
 
     # :nodoc:
+    # Creates a tag owned by *store* with signature *type* and canonical metadata.
     def initialize(@store, @type, @canonical, @types)
     end
   end

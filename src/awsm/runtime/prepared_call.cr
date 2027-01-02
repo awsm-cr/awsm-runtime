@@ -15,6 +15,7 @@ module Awsm::Runtime
   #
   # It can be used by several fibers, and by host functions that the function calls.
   class PreparedCall
+    # The WebAssembly function invoked by this prepared call.
     getter function : Function
 
     # What the last call left for the next.

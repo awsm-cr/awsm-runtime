@@ -67,6 +67,7 @@ module Awsm::Runtime
       @@accessible.sub(size)
     end
 
+    # `mmap` flags for private anonymous address-space reservations.
     private FLAGS = Asm::LibMap::MAP_PRIVATE | Asm::LibMap::MAP_ANON | Asm::LibMap::MAP_RESERVE
 
     # Replaces the pages with new ones, which are inaccessible, and zero after that.
@@ -75,10 +76,12 @@ module Awsm::Runtime
       Asm::LibMap.mmap(base.as(Void*), used, Asm::LibMap::PROT_NONE, FLAGS | Asm::LibMap::MAP_FIXED, -1, 0) == base.as(Void*)
     end
 
+    # Releases a previously mapped reservation back to the operating system.
     private def self.unmap(base : UInt8*, size : UInt64) : Nil
       Asm::LibMap.munmap(base.as(Void*), size)
     end
 
+    # Claims and returns a cached reservation from `SLOTS`, or nil if none is available.
     private def self.take_kept : UInt8*?
       each_kept do |slot|
         next if slot.value.get(:relaxed) == 0
@@ -87,11 +90,13 @@ module Awsm::Runtime
       end
     end
 
+    # Returns true if at least one slot in `SLOTS` is currently empty.
     private def self.kept_free? : Bool
       each_kept { |slot| return true if slot.value.get(:relaxed) == 0 }
       false
     end
 
+    # Yields a pointer to each atomic slot in `SLOTS`.
     private def self.each_kept(& : Atomic(UInt64)* ->) : Nil
       KEPT.times { |i| yield SLOTS + i }
     end

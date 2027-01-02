@@ -70,6 +70,7 @@ module Awsm::Runtime
       end
     end
 
+    # Resolves the address and byte size of a shared struct field for `waitqueue.struct.wait`.
     private def self.struct_field(instance, index, field, address) : {UInt8*, Int32}
       raise Traps.for(JIT::TrapCode::NullStructReference) if address == 0
       check_shared(instance.types[index].shared?, "struct")
@@ -77,6 +78,7 @@ module Awsm::Runtime
       {Pointer(UInt8).new(address) + instance.compiled.info.struct_layout(index).offsets[field], storage.size}
     end
 
+    # Resolves the address and byte size of a shared array element for `waitqueue.array.wait`.
     private def self.element(instance, index, address, position) : {UInt8*, Int32}
       storage = instance.compiled.info.element_storage(index)
       cell, _ = Objects.elements(Pointer(Abi::ArrayObject).new(address), storage, position, 1_u32)
@@ -84,6 +86,7 @@ module Awsm::Runtime
       {cell, storage.size}
     end
 
+    # Raises a trap unless *shared* is true, naming *what* in the message.
     private def self.check_shared(shared : Bool, what : String) : Nil
       raise Error::Trap.new("expected shared #{what}") unless shared
     end
