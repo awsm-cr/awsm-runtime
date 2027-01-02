@@ -28,6 +28,7 @@ module Awsm
 
   # Raised by a `call` whose limits do not allow it to finish.
   class Runtime::GasExhausted < Error::Trap
+    # Creates an instruction-limit trap error.
     def initialize
       super("instruction limit exceeded")
     end
@@ -35,6 +36,7 @@ module Awsm
 
   # Raised by calls into a store after `Store#interrupt`.
   class Runtime::Interrupted < Error::Trap
+    # Creates an interruption trap error.
     def initialize
       super("interrupted")
     end
@@ -68,6 +70,7 @@ module Awsm
       end)
     end
 
+    # Creates a trap for exhausting the WebAssembly call stack.
     def self.stack_overflow : Error::Trap
       Error::Trap.new("call stack exhausted")
     end

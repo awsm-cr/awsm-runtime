@@ -52,6 +52,7 @@ module Awsm::Runtime
       raise Error::RuntimeError.new("the reference belongs to another store")
     end
 
+    # Returns true if *value* conforms to WebAssembly *type* within *types* and *infos*.
     private def self.accepts?(value, type, types, infos) : Bool
       expected = null_kind(type, types)
       return value.kind == expected unless ref = type.ref_type

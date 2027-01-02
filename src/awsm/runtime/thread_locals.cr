@@ -25,9 +25,12 @@ module Awsm::Runtime
 
     # The place of a global that was collected.
     private class Free
+      # Byte offset of the recycled slot within each thread's block.
       getter offset : UInt64
+      # Next free slot in the lock-free freelist.
       property following : Free?
 
+      # Creates a freelist node for *offset*.
       def initialize(@offset : UInt64)
       end
     end
@@ -63,11 +66,14 @@ module Awsm::Runtime
 
     # The place of one global, until that is collected.
     class Place
+      # Byte offset of this global within each thread's local block.
       getter offset : UInt64
 
+      # Associates *offset* with *places* so it is recycled when finalized.
       protected def initialize(@offset : UInt64, @places : Places)
       end
 
+      # Returns `@offset` to the freelist when the owning global is collected.
       def finalize
         @places.give_back(@offset)
       end
@@ -99,10 +105,12 @@ module Awsm::Runtime
         true
       end
 
+      # Zeroes the global slot at *offset* if it lies within the allocated block.
       def clear(offset : UInt64) : Nil
         (@cell.value.base + offset).clear(SIZE) if offset < @cell.value.size
       end
 
+      # Clears the block metadata and releases its `Space::Claim`.
       def close : Nil
         @cell.value.size = 0_u64
         @cell.value.base = Pointer(UInt8).null
@@ -184,6 +192,7 @@ class Fiber
     known << WeakRef.new(locals)
   end
 
+  # Notifies all remembered `ThreadLocals` tables that this fiber has terminated.
   protected def awsm_forget_locals : Nil
     @awsm_locals.try(&.each(&.value.try(&.forget(self))))
     @awsm_locals = nil

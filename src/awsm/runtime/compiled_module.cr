@@ -10,6 +10,7 @@ module Awsm::Runtime
   # b = Awsm::Runtime::ModuleInstance.new(store, compiled)
   # ```
   class CompiledModule
+    # The validated WebAssembly AST module.
     getter module : AST::Module
     # :nodoc:
     getter info : JIT::ModuleInfo

@@ -32,12 +32,14 @@ module Awsm::Runtime
   # `#read` and `#write` are not atomic. Do not use them on something that
   # WebAssembly may be writing at the same time.
   class Memory
+    # Size of one WebAssembly linear memory page in bytes (64 KiB).
     PAGE_SIZE = 65536_u64
 
     # Most pages of a memory with 32-bit addresses.
     MAX_PAGES = 65536_u64
 
     # :nodoc:
+    # Pointer to the JIT ABI memory descriptor holding base address and byte size.
     getter cell : Abi::Memory*
     # :nodoc:
     # How many bytes from the base on belong to the memory, accessible or not.
@@ -56,6 +58,8 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Creates a memory bounded by *limits*, *max_pages*, and *claim*, reserving
+    # address space and committing the initial pages.
     def initialize(@limits : Types::Limits, max_pages : UInt64, @claim : Space::Claim, shared : Bool)
       if shared
         raise Error::RuntimeError.new("Shared memory must have a maximum size") unless @limits.max
@@ -80,6 +84,7 @@ module Awsm::Runtime
       raise out_of_memory
     end
 
+    # Builds a `Error::RuntimeError` reporting insufficient address space for this memory.
     private def out_of_memory : Error::RuntimeError
       least = " (at least #{JIT::RESERVED_MEMORY} bytes)" unless @limits.memory64?
       Error::RuntimeError.new("Not enough address space for a memory of #{@limits.min} pages#{least}")
@@ -107,6 +112,7 @@ module Awsm::Runtime
       true
     end
 
+    # Returns a pointer to the byte-size field inside `@cell` for atomic loads and stores.
     private def size_pointer : UInt64*
       (@cell.as(UInt8*) + offsetof(Abi::Memory, @size)).as(UInt64*)
     end
@@ -183,6 +189,7 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Releases the reserved address space and updates global accessible-memory accounting.
     def finalize
       if @reserved > 0
         Reservation.give(@cell.value.base, @reserved, @used)

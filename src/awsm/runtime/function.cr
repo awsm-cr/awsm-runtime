@@ -5,6 +5,7 @@ module Awsm::Runtime
     getter instance : ModuleInstance?
 
     # :nodoc:
+    # Creates caller context for the given calling *instance* (or nil for host calls).
     def initialize(@instance : ModuleInstance?)
     end
 
@@ -29,14 +30,19 @@ module Awsm::Runtime
     # Signature, whose type indices belong to the module that defines it.
     getter type : Types::FuncType
     # :nodoc:
+    # Pointer to the JIT ABI function descriptor.
     getter pointer : Abi::Function*
     # :nodoc:
+    # Canonicalized function type in the store's type registry.
     getter canonical : Types::CanonicalType
     # :nodoc:
+    # Resolved types of the defining module or host signature.
     getter types : Types::ResolvedTypes
     # :nodoc:
+    # Store that owns this function.
     getter store : Store
     # :nodoc:
+    # Execution limits applied when calling this function from the host.
     getter limits : ExecutionLimits
 
     # Creates a function of the host for the instances of *store*. Raises
@@ -67,6 +73,7 @@ module Awsm::Runtime
       define(store, types, 0, HostFunction.new(type, types[0], types, store, block))
     end
 
+    # Allocates an `Abi::Function` stub wired to *host* and wraps it in a `Function`.
     private def self.define(store : Store, types : Types::ResolvedTypes, index : Int32, host : HostFunction) : Function
       pointer = Pointer(Abi::Function).malloc(1)
       pointer.value.type = store.infos[types[index]]
@@ -83,6 +90,7 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Wraps an existing ABI function descriptor belonging to *store*.
     def initialize(@store, @pointer, @type, @canonical, @types, @limits : ExecutionLimits)
     end
 
@@ -106,10 +114,15 @@ module Awsm::Runtime
   end
 
   # :nodoc:
+  # Backing host callback and signature metadata for a host-defined `Function`.
   class HostFunction
+    # Signature of the host function.
     getter type : Types::FuncType
+    # Canonicalized function type in the store's registry.
     getter canonical : Types::CanonicalType
+    # Resolved types for the host function's signature.
     getter types : Types::ResolvedTypes
+    # Store that owns this host function.
     getter store : Store
     # Slots that a call needs.
     getter frame_size : Int32

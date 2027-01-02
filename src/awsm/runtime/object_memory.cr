@@ -45,6 +45,7 @@ module Awsm::Runtime
       end
     end
 
+    # Returns true if *total* bytes fit within both *limit* and the granted claim.
     private def fits?(total : UInt64, limit : UInt64) : Bool
       total <= limit && granted?(total)
     end
@@ -54,12 +55,14 @@ module Awsm::Runtime
       @surveys.get != surveys
     end
 
+    # Advances the survey counter, resets `@used`, and returns all type addresses owned by this store.
     protected def begin_survey : Set(UInt64)
       @surveys.add(1)
       @used.set(0_u64)
       @infos.addresses
     end
 
+    # Records the measured *live* bytes after a survey and shrinks excess claimed budget.
     protected def finish_survey(live : UInt64) : Nil
       @live = live
       shrink(live)
@@ -105,6 +108,7 @@ module Awsm::Runtime
     @@waiting = [] of ObjectMemory
     @@next = Time.instant
 
+    # Executes the block while holding the global survey lock.
     def self.synchronize(& : -> T) : T forall T
       @@lock.write { yield }
     end
@@ -129,6 +133,7 @@ module Awsm::Runtime
       now < @@next ? @@next - now : run
     end
 
+    # Runs a GC heap survey for all waiting `ObjectMemory` instances and schedules the next cooldown.
     private def self.run : Nil
       started = Time.instant
       asking, @@waiting = @@waiting, [] of ObjectMemory
@@ -151,12 +156,16 @@ module Awsm::Runtime
     {% else %}
       # What `visit` needs, which must not allocate.
       private class Count
+        # Maps type-info addresses to indices in `live`.
         getter owners : Hash(UInt64, Int32)
+        # Accumulated live byte totals per surveyed store.
         getter live : Slice(UInt64)
         # All types are at these addresses, which hardly anything else begins with.
         getter first : UInt64
+        # Highest type-info address in `owners`, used for fast range filtering.
         getter last : UInt64
 
+        # Initializes the survey context and precomputes the address bounds of *owners*.
         def initialize(@owners, @live)
           @first = @owners.min_of?(&.[0]) || UInt64::MAX
           @last = @owners.max_of?(&.[0]) || 0_u64
@@ -189,6 +198,7 @@ end
 
 {% unless flag?(:gc_none) %}
   # :nodoc:
+  # Additional Boehm GC C bindings for enumerating reachable objects during surveys.
   lib LibGC
     fun call_with_alloc_lock = GC_call_with_alloc_lock(function : Void* -> Void*, data : Void*) : Void*
     fun enumerate_reachable_objects_inner = GC_enumerate_reachable_objects_inner(visit : Void*, LibC::SizeT, Void* ->, data : Void*)

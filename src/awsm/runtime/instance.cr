@@ -7,31 +7,41 @@ module Awsm::Runtime
   # instance.exports.keys                                          # => ["add"]
   # ```
   class ModuleInstance
+    # Store that owns this instance.
     getter store : Store
+    # Execution limits applied to this instance's allocations and calls.
     getter limits : ExecutionLimits
     # Everything the module exports, by name.
     getter exports = {} of String => Extern
     # :nodoc:
+    # Compiled module backing this instance.
     getter compiled : CompiledModule
     # :nodoc:
+    # Machine code table used by this instance (metered or unmetered).
     getter code : JIT::ModuleCode
     # :nodoc:
+    # Pointer to the JIT ABI instance layout in memory.
     getter raw : Abi::Instance*
     # :nodoc:
+    # Canonicalized types of the module in the store's registry.
     getter types : Types::ResolvedTypes
     # :nodoc:
-    # Index spaces, including imports.
+    # Memory index space, including imports.
     getter memories = [] of Memory
     # :nodoc:
+    # Table index space, including imports.
     getter tables = [] of Table
     # :nodoc:
+    # Global index space, including imports.
     getter globals = [] of Global
     # :nodoc:
+    # Tag index space, including imports.
     getter tags = [] of Tag
     # :nodoc:
-    # Contents of the segments.
+    # Passive and active data segments of the module.
     getter data : Array(Segment(UInt8))
     # :nodoc:
+    # Passive and active element segments of the module.
     getter elements : Array(Segment(Void*))
 
     @layout : JIT::InstanceLayout
@@ -108,6 +118,7 @@ module Awsm::Runtime
     end
 
     # :nodoc:
+    # Returns the `Abi::Function` pointer for function *index* (imported or defined).
     def function_pointer(index : UInt32) : Abi::Function*
       if imported = @imported_functions[index]?
         imported.pointer
@@ -122,10 +133,12 @@ module Awsm::Runtime
       slot(@layout.types, index).value.as(Abi::TypeInfo*)
     end
 
+    # Returns a pointer to the *index*-th pointer slot at byte *offset* in `@raw`.
     private def slot(offset : Int32, index : Int) : Void**
       (@raw.as(UInt8*) + offset).as(Void**) + index
     end
 
+    # Resolves *export* to its corresponding runtime `Extern` entity.
     private def entity(export : AST::Export) : Extern
       case export.kind
       in .function? then function(export.index)
@@ -136,6 +149,7 @@ module Awsm::Runtime
       end
     end
 
+    # Resolves all imports of *mod* from *linker* and wires them into `@raw`.
     private def import(mod, linker) : Nil
       mod.imports.each do |import|
         case value = linker.resolve(import, @store, @types)
@@ -152,27 +166,32 @@ module Awsm::Runtime
       @raw.value.memory0 = @store.host_instance.value.memory0 if @memories.empty?
     end
 
+    # Registers *table* in the instance's table index space and ABI layout.
     private def add(table : Table) : Nil
       slot(@layout.tables, @tables.size).value = table.cell.as(Void*)
       @tables << table
     end
 
+    # Registers *memory* in the instance's memory index space and ABI layout.
     private def add(memory : Memory) : Nil
       @raw.value.memory0 = memory.cell if @memories.empty?
       slot(@layout.memories, @memories.size).value = memory.cell.as(Void*)
       @memories << memory
     end
 
+    # Registers *global* in the instance's global index space and ABI layout.
     private def add(global : Global) : Nil
       slot(@layout.globals, @globals.size).value = global.cell.as(Void*)
       @globals << global
     end
 
+    # Registers *tag* in the instance's tag index space and ABI layout.
     private def add(tag : Tag) : Nil
       slot(@layout.tags, @tags.size).value = Pointer(Void).new(tag.object_id)
       @tags << tag
     end
 
+    # Allocates and initializes all module-defined functions, memories, tags, tables, globals, and element segments.
     private def define(mod) : Nil
       mod.functions.each_with_index(@imported_functions.size) do |function, index|
         cell = function_pointer(index.to_u32)
@@ -207,6 +226,7 @@ module Awsm::Runtime
       Space::Claim.new(@store.space, @limits.max_total_memory)
     end
 
+    # Evaluates the reference expressions of element *segment* into a slice of raw pointers.
     private def references(segment : AST::Element) : Slice(Void*)
       # Declared functions are only of interest to validation.
       return Slice(Void*).empty if segment.mode.declarative?
@@ -215,6 +235,7 @@ module Awsm::Runtime
       end
     end
 
+    # Copies active element segments into their target tables and drops them.
     private def initialize_tables(mod) : Nil
       mod.elements.each_with_index do |segment, i|
         next unless segment.mode.active?
@@ -225,6 +246,7 @@ module Awsm::Runtime
       end
     end
 
+    # Copies active data segments into their target memories and drops them.
     private def initialize_memories(mod) : Nil
       mod.data.each_with_index do |segment, i|
         next unless segment.mode.active?
@@ -236,6 +258,7 @@ module Awsm::Runtime
       end
     end
 
+    # Evaluates a single-slot constant expression *body* of *type* and returns its raw bits.
     private def evaluate(body : AST::Expression, type : Types::ValueType) : UInt64
       result = StaticArray(UInt64, 2).new(0_u64)
       evaluate(body, type, result.to_unsafe)

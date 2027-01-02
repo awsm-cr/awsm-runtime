@@ -16,6 +16,7 @@ module Awsm::Runtime
     # A waiting fiber. Whoever removes it from the queue sends one message, which
     # the channel has room for.
     private class Waiter
+      # Buffered single-slot channel used to wake this waiting fiber.
       getter channel = Channel(Nil).new(1)
     end
 

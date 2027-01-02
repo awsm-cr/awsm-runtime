@@ -7,6 +7,7 @@ module Awsm::Runtime
   # Generated code may use it up to a soft limit, which grows on demand. Only
   # that part is ever touched, or scanned by the garbage collector.
   class ValueStack
+    # Initial soft limit in bytes exposed on a freshly prepared value stack.
     INITIAL = 32_u64 * 1024
 
     # Unused stacks that keep their memory.
@@ -25,8 +26,11 @@ module Awsm::Runtime
     @@lock = Sync::RWLock.new
     @following : ValueStack?
 
+    # Allocated capacity of this stack in bytes.
     getter size = 0_u32
+    # Base pointer of the stack allocation, or null when discarded.
     getter base = Pointer(UInt64).null
+    # Current soft upper address bound usable without growing.
     getter limit = 0_u64
     @in_use = false
 
@@ -74,6 +78,7 @@ module Awsm::Runtime
       end
     end
 
+    # Obtains a prepared stack of *size* bytes from the idle/empty pools or allocates a new one.
     private def self.acquire(size : UInt32) : ValueStack
       stack = @@lock.write do
         if index = @@idle.rindex { |idle| idle.size == size }
@@ -87,6 +92,7 @@ module Awsm::Runtime
       stack
     end
 
+    # Returns this stack to the idle pool, freeing the oldest idle stack if `MAX_IDLE` is exceeded.
     protected def release : Nil
       @in_use = false
       @@lock.write do
@@ -99,6 +105,7 @@ module Awsm::Runtime
       end
     end
 
+    # Registers the new stack on the lock-free global list scanned by the GC.
     private def initialize
       following = @@all.get
       loop do
@@ -108,6 +115,7 @@ module Awsm::Runtime
       end
     end
 
+    # Ensures the stack has a backing buffer of *size* bytes and resets its soft limit.
     protected def prepare(size : UInt32) : Nil
       if @base.null?
         # Large blocks come from the system and use memory when touched.
@@ -122,6 +130,7 @@ module Awsm::Runtime
       @in_use = true
     end
 
+    # Frees the backing buffer while keeping the stack node in the GC list for reuse.
     protected def discard : Nil
       LibC.free(@base.as(Void*))
       @base = Pointer(UInt64).null
@@ -158,6 +167,7 @@ module Awsm::Runtime
       true
     end
 
+    # Pushes active ranges of all live value stacks to the GC root set.
     protected def self.push_roots : Nil
       stack = @@all.get
       while stack
@@ -166,8 +176,10 @@ module Awsm::Runtime
       end
     end
 
+    # Next stack in the global lock-free list of all stacks.
     protected getter following
 
+    # Marks the active portion of this stack as GC roots if it is currently in use.
     protected def push_roots : Nil
       GC.push_stack(@base.as(Void*), Pointer(Void).new(@limit)) if @in_use
     end

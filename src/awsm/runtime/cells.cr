@@ -38,6 +38,8 @@ module Awsm::Runtime
       copy(target.as(UInt64*), source.as(UInt64*), count)
     end
 
+    # Atomically copies *count* elements of type `T` from *source* to *target*,
+    # handling overlapping ranges in the appropriate direction.
     private def self.copy(target : Pointer(T), source : Pointer(T), count : UInt64) : Nil forall T
       if target.address <= source.address
         count.times { |i| set(target + i, Atomic::Ops.load(source + i, :monotonic, true)) }
@@ -57,6 +59,7 @@ module Awsm::Runtime
       end
     end
 
+    # Copies *size* bytes from unaligned *source* into aligned atomic cells of type `T`.
     private def self.write(target : Pointer(T), source : UInt8*, size : UInt64) : Nil forall T
       (size // sizeof(T)).times do |i|
         value = uninitialized T
@@ -77,6 +80,7 @@ module Awsm::Runtime
       end
     end
 
+    # Stores *value* into *cell* with monotonic atomic ordering.
     private def self.set(cell : Pointer(T), value : T) : Nil forall T
       Atomic::Ops.store(cell, value, :monotonic, true)
     end
