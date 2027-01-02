@@ -14,7 +14,7 @@ This shard links, instantiates and calls modules. For parsing add [`awsm-wasm`](
 - Garbage collected objects are managed by Crystal's own collector.
 - Handles the signals `SEGV` and `BUS`, which tell it that code went out of bounds, and passes on those that are not its own. `-Dawsm_explicit_bounds_checks` [turns that off](https://github.com/awsm-cr/awsm-jit#signals).
 
-It is new and has not had an independent audit: read [SECURITY.md](https://github.com/awsm-cr/awsm/blob/main/SECURITY.md) before you run modules you do not trust.
+It is new: read [SECURITY.md](https://github.com/awsm-cr/awsm/blob/main/SECURITY.md) before you run modules you do not trust.
 
 ## Installation
 
